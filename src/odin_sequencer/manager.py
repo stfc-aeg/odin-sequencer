@@ -9,6 +9,7 @@ Tim Nicholls, UKRI STFC Detector Systems Software Group.
 
 import importlib.util
 import inspect
+import json
 import sys
 import os
 import io
@@ -62,6 +63,7 @@ class SequenceManager:
         self._abort_sequence = False
         self._progress = {}
         self._is_executing = False
+        self._current_sequence = None
 
         self.reset_progress()
 
@@ -290,7 +292,7 @@ class SequenceManager:
     @staticmethod
     def _get_parameter_type(param_default_val):
         param_type = type(param_default_val).__name__
-        if param_type == 'list':
+        if param_type == 'list' and param_default_val:
             param_type = 'list-{}'.format(type(param_default_val[0]).__name__)
 
         return param_type
@@ -582,6 +584,13 @@ class SequenceManager:
         """
         self.sequence_finish_hooks.append(end_func)
 
+    def _auto_reload_modified_modules(self):
+        """Reload any modified sequence modules if auto reloading is enabled."""
+        if self.auto_reload and self.module_modifications_detected():
+            modified_module_paths = self.get_modified_module_paths()
+            if modified_module_paths:
+                self.reload(modified_module_paths)
+
     def execute(self, sequence_name, *args, **kwargs):
         """Execute a command sequence.
 
@@ -597,10 +606,7 @@ class SequenceManager:
         :param *kwargs: variable list of keyword arguments to pass to function
         :return: return value of called function
         """
-        if self.auto_reload and self.module_modifications_detected():
-            modified_module_paths = self.get_modified_module_paths()
-            if modified_module_paths:
-                self.reload(modified_module_paths)
+        self._auto_reload_modified_modules()
 
         if not hasattr(self, sequence_name):
             raise  SequencerError(
@@ -614,6 +620,13 @@ class SequenceManager:
             for hook in self.sequence_start_hooks:
                 hook(sequence_name, args, kwargs)
 
+        # Sequences called as attributes of the manager re-enter this method via a partial alias,
+        # so only the outermost call records the running sequence and resets progress
+        outermost = not self._is_executing
+        if outermost:
+            self._current_sequence = sequence_name
+            self.reset_progress()
+
         try:
             self._is_executing = True
             return getattr(self, sequence_name)(*args, **kwargs)
@@ -623,6 +636,8 @@ class SequenceManager:
             raise SequencerError(sys.exc_info()[1])
         finally:
             self._is_executing = False
+            if outermost:
+                self._current_sequence = None
             self._start_hooks_called = False
             if self.sequence_finish_hooks and not self._finish_hooks_called:
                 self._finish_hooks_called = True
@@ -655,6 +670,132 @@ class SequenceManager:
             raise SequencerError('Manager context does not contain {}'.format(name))
 
         return self.context[name]
+
+    @staticmethod
+    def _json_safe(value):
+        """Return a value unchanged if it is JSON-serialisable, otherwise its repr.
+
+        :param value: the value to check
+        :return: the value, or its string representation if it cannot be serialised to JSON
+        """
+        try:
+            json.dumps(value)
+            return value
+        except (TypeError, ValueError):
+            return repr(value)
+
+    def _build_callable_param_info(self, func):
+        """Build JSON-serialisable information about the parameters of a callable.
+
+        This method inspects the signature of a callable and returns a dictionary describing each
+        of its parameters: its kind, whether it is required, its type (from the annotation if
+        present, otherwise inferred from the default value) and its default value if it has one.
+
+        :param func: the callable to inspect
+        :return: dictionary of the form {param: {"kind", "required", "type"[, "default"]}}, or
+                 an empty dictionary if the signature of the callable cannot be determined
+        """
+        try:
+            params = signature(func).parameters.values()
+        except (ValueError, TypeError):
+            return {}
+
+        empty = inspect.Parameter.empty
+        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+
+        param_info = {}
+        for param in params:
+            if param.annotation is not empty:
+                if isinstance(param.annotation, type):
+                    param_type = param.annotation.__name__
+                else:
+                    param_type = str(param.annotation)
+            elif param.default is not empty:
+                param_type = self._get_parameter_type(param.default)
+            else:
+                param_type = None
+
+            info = {
+                "kind": param.kind.name.lower(),
+                "required": param.default is empty and param.kind not in variadic,
+                "type": param_type,
+            }
+            if param.default is not empty:
+                info["default"] = self._json_safe(param.default)
+
+            param_info[param.name] = info
+
+        return param_info
+
+    def get_sequence_info(self):
+        """Get JSON-serialisable information about the loaded sequences.
+
+        This method returns a dictionary describing the sequences provided by each loaded module,
+        including the docstring of each sequence and the kind, type and default value of each of
+        its parameters.
+
+        :return: dictionary of the form {module: {sequence: {"doc": str, "params": {...}}}}
+        """
+        sequence_info = {}
+
+        for module_name, provides in self.provides.items():
+            module = self.modules[module_name]
+            module_info = {}
+            for seq_name in provides:
+                seq_func = getattr(module, seq_name)
+                module_info[seq_name] = {
+                    "doc": inspect.getdoc(seq_func) or "",
+                    "params": self._build_callable_param_info(seq_func),
+                }
+            sequence_info[module_name] = module_info
+
+        return sequence_info
+
+    def get_context_info(self):
+        """Get JSON-serialisable information about the objects in the manager context.
+
+        This method returns a dictionary describing each object in the manager context, including
+        its type, docstring and the signature, docstring and parameters of each of its public
+        methods. Parameters are described in the same form as for get_sequence_info.
+
+        :return: dictionary of the form {context: {"type": str, "doc": str, "methods": {...}}}
+        """
+        context_info = {}
+
+        for name, obj in self.context.items():
+            methods = {}
+            for method_name in dir(obj):
+                if method_name.startswith('_'):
+                    continue
+                # Inspect attributes statically first so that properties are not evaluated, since
+                # context objects may perform side effects (e.g. hardware access) in getters
+                try:
+                    static_attr = inspect.getattr_static(obj, method_name)
+                except AttributeError:
+                    continue
+                is_method = callable(static_attr) or isinstance(
+                    static_attr, (staticmethod, classmethod)
+                )
+                if not is_method:
+                    continue
+                method = getattr(obj, method_name)
+                try:
+                    method_signature = str(signature(method))
+                except (ValueError, TypeError):
+                    method_signature = "(...)"
+                methods[method_name] = {
+                    "signature": method_signature,
+                    "doc": inspect.getdoc(method) or "",
+                    "params": self._build_callable_param_info(method),
+                }
+
+            context_info[name] = {
+                "type": type(obj).__name__,
+                "doc": inspect.getdoc(obj) or "",
+                "methods": methods,
+            }
+
+        return context_info
 
     def __getattr__(self, name):
         """Solves the problem with AttributeError being raised when a newly added module sequence
@@ -703,6 +844,25 @@ class SequenceManager:
         :param abort: boolean abort flag, set to true to abort sequence
         """
         self._abort_sequence = abort
+
+    def get_status(self):
+        """Get JSON-serialisable information about the current execution status.
+
+        :return: dictionary containing the execution state, the name of the running sequence (or
+                 None) and the current and total steps of its progress (both -1 if the
+                 sequence has not reported any progress)
+        """
+        sequence = self._current_sequence
+        # Sequences executed as attributes of the manager are run via an alias with a trailing
+        # underscore; report the name the sequence was loaded with
+        if sequence and sequence.endswith('_') and hasattr(self, sequence[:-1]):
+            sequence = sequence[:-1]
+
+        return {
+            "is_executing": self._is_executing,
+            "sequence": sequence,
+            "progress": dict(self._progress),
+        }
 
     @property
     def is_executing(self):

@@ -85,11 +85,12 @@ To load modules from a different location, change the `sequence_location` value 
 
 ## How to Add Context
 
-Call `add_context` during another adapter's `initialize` method (see `dummy_context.py` for an example).
+Call the sequencer adapter's `add_context` method once all adapters are loaded, e.g. in the `initialize` method of another adapter's controller. `DummyContextController` in `dummy_context.py` is an example:
 
 ```python
-test_device = TestDevice(123)
-self.adapters['odin_sequencer'].add_context('test_device', test_device)
+def initialize(self, adapters):
+    super().initialize(adapters)
+    self.adapters['odin_sequencer'].add_context('test_device', self.device)
 ```
 
 The context can then be used in a sequence by calling `get_context` (see `example_sequences.py`).

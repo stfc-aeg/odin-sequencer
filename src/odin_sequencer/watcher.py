@@ -19,7 +19,9 @@ try:
     import inotify.adapters
 
     INOTIFY_IMPORTED = True
-except (ImportError, OSError):
+except (ImportError, OSError, AttributeError):
+    # AttributeError is raised on non-Linux platforms (e.g. macOS) where the inotify package
+    # installs but the C library lacks the inotify symbols
     INOTIFY_IMPORTED = False
 
 from .exceptions import SequencerError

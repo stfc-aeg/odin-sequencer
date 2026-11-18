@@ -7,6 +7,7 @@ Viktor Bozhinov, STFC.
 
 import logging
 import threading
+import time
 
 from collections import deque
 from datetime import datetime
@@ -51,6 +52,7 @@ class SequencerController:
         self.manager_initialised = False
         self._initialise_manager()
 
+        self.rpc_server = None
         if options.get("enable_rpc", False):
             try:
                 from odin_sequencer.rpc.server import RpcServer
@@ -63,6 +65,35 @@ class SequencerController:
                 self.rpc_server = RpcServer(self, self.manager, rpc_options)
 
         self.param_tree = self._build_param_tree()
+
+    def cleanup(self, abort_timeout=10.0):
+        """Clean up the controller when the sequencer is shut down.
+
+        This is called by the adapter when the odin-control server shuts down. If a sequence is
+        executing, it is asked to abort and given up to abort_timeout seconds to stop, so that it
+        is not left running without any way to control it. Sequences only stop at points where
+        they check for an abort request; one still running after the timeout is terminated when
+        the process exits. The RPC server, if enabled, is then closed.
+
+        :param abort_timeout: maximum time in seconds to wait for an executing sequence to stop
+        """
+        if self.manager.is_executing:
+            logging.info("Sequencer shutting down, aborting the executing sequence")
+            self.manager.abort_sequence = True
+            deadline = time.monotonic() + abort_timeout
+            while self.manager.is_executing and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if self.manager.is_executing:
+                logging.warning(
+                    "Executing sequence did not stop within %g seconds of an abort request and "
+                    "will be terminated", abort_timeout
+                )
+            else:
+                logging.info("Executing sequence aborted")
+            self.manager.abort_sequence = False
+
+        if self.rpc_server is not None:
+            self.rpc_server.close()
 
     def _initialise_manager(self, raise_on_error=False):
         """Initialises the command sequence manager and sets up paramters accordingly. This is
@@ -309,7 +340,11 @@ class SequencerController:
         kwargs = self._get_seq_param_values(seq)
         self.manager.reset_progress()
         self.execute_seq_name = seq_mod + "/" + seq_name
-        self.thread = threading.Thread(target=self._execute, args=(seq_name,), kwargs=kwargs)
+        # Use a daemon thread so that a running sequence cannot prevent the sequencer from shutting
+        # down; sequences are asked to abort when the controller is cleaned up
+        self.thread = threading.Thread(
+            target=self._execute, args=(seq_name,), kwargs=kwargs, daemon=True
+        )
         self.thread.start()
 
     def _execute(self, seq_name, **kwargs):
@@ -470,7 +505,7 @@ class SequencerController:
 
     @staticmethod
     def _val_to_bool(val):
-        if type(val != str):
+        if not isinstance(val, str):
             val = str(val)
 
         if val.lower().strip() == "true":
@@ -482,7 +517,7 @@ class SequencerController:
 
     @staticmethod
     def _val_to_int(val):
-        if type(val != str):
+        if not isinstance(val, str):
             val = str(val)
 
         try:
@@ -492,7 +527,7 @@ class SequencerController:
 
     @staticmethod
     def _val_to_float(val):
-        if type(val != str):
+        if not isinstance(val, str):
             val = str(val)
 
         try:
