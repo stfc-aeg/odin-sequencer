@@ -8,7 +8,9 @@ Tim Nicholls, STFC Detector Systems Software Group.
 """
 
 import random
-from typing import Any, List
+import threading
+import time
+from typing import Any, Dict, List
 
 import zmq
 
@@ -18,10 +20,38 @@ from .protocol import ExecuteParams, ExecuteScope, RpcErrorResponse, RpcRequest,
 class OdinSequencerClientError(Exception):
     """Exception raised for errors encountered in the OdinSequencerClient.
 
-    Used to signal errors returned from the RPC server or client-side failures.
+    Used to signal errors returned from the RPC server or client-side failures. For errors
+    returned by the server, the code, message and data of the error response are available as
+    attributes; the data typically describes the underlying exception as "<type>: <message>".
     """
 
-    pass
+    def __init__(self, msg: str, code: int | None = None, message: str | None = None,
+                 data: Any = None):
+        """Initialise the exception.
+
+        Args:
+            msg: the full error message
+            code: the RPC error code, if the error was returned by the server
+            message: the RPC error message, if the error was returned by the server
+            data: the RPC error data, if the error was returned by the server
+
+        """
+        super().__init__(msg)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+class OdinSequencerClientCancelled(OdinSequencerClientError):
+    """Exception raised when waiting for a response is cancelled by the caller.
+
+    After a request is cancelled, its response may still arrive later, so the client should be
+    closed and replaced rather than reused.
+    """
+
+    def __init__(self, msg: str = "Request cancelled while waiting for a response"):
+        """Initialise the exception."""
+        super().__init__(msg)
 
 
 class OdinSequencerClient:
@@ -67,12 +97,22 @@ class OdinSequencerClient:
         self.request_id = 0
         self.response_adapter = RpcResponseAdapter()
 
-        self.ping_sequencer(timeout=1000)
+        try:
+            self.ping_sequencer(timeout=1000)
+        except Exception:
+            # Close the sockets and context now: otherwise the undelivered ping would block the
+            # context from terminating when this partially-initialised client is garbage collected
+            self.close()
+            raise
 
     def close(self):
-        """Close all sockets and terminate the ZeroMQ context."""
-        self.ctrl_socket.close()
-        self.log_socket.close()
+        """Close all sockets and terminate the ZeroMQ context.
+
+        Sockets are closed with zero linger, discarding any undelivered messages. Otherwise, if the
+        sequencer has stopped, a queued request would block terminating the context indefinitely.
+        """
+        self.ctrl_socket.close(linger=0)
+        self.log_socket.close(linger=0)
         self.ctx.term()
 
     def _next_id(self) -> int:
@@ -85,12 +125,14 @@ class OdinSequencerClient:
         self.request_id += 1
         return self.request_id
 
-    def do_request(self, request: RpcRequest, timeout: int | None = None) -> Any:
+    def do_request(self, request: RpcRequest, timeout: int | None = None,
+                   cancel: threading.Event | None = None) -> Any:
         """Send an RPC request and wait for the response.
 
         Args:
             request: The RpcRequest object to send.
             timeout: Optional timeout in milliseconds to wait for a response.
+            cancel: Optional event which, when set, cancels waiting for the response.
 
         Returns:
             The result from the RPC response if available
@@ -100,19 +142,23 @@ class OdinSequencerClient:
         """
         self.ctrl_socket.send(request.encode())
 
-        response = self.await_response(timeout)
+        response = self.await_response(timeout, cancel=cancel)
 
         if isinstance(response, RpcErrorResponse):
             error_msg = f"{response.error.message} : {response.error.data}"
             if self._emit_exceptions:
-                raise OdinSequencerClientError(error_msg)
+                raise OdinSequencerClientError(
+                    error_msg, code=response.error.code, message=response.error.message,
+                    data=response.error.data
+                )
             else:
-                print(error_msg)
+                self.print_func(error_msg)
                 return None
 
         return response.result
 
-    def await_response(self, timeout: int | None = None) -> Any:
+    def await_response(self, timeout: int | None = None,
+                       cancel: threading.Event | None = None) -> Any:
         """Wait for and return the next response from the RPC server.
 
         Polls both the control and log sockets, handling log messages and returning
@@ -120,30 +166,56 @@ class OdinSequencerClient:
 
         Args:
             timeout: Optional timeout in milliseconds to wait for a response.
+            cancel: Optional event which, when set, cancels waiting for the response.
 
         Returns:
             Any: The decoded response from the RPC server.
 
+        Raises:
+            OdinSequencerClientCancelled: If waiting for the response is cancelled
+            TimeoutError: If no response is received within the timeout
+
         """
         response = None
         poll_timeout = 100
-        poll_elapsed = 0
+        # Measure elapsed time from a deadline rather than counting polls, since a poll returns
+        # early whenever a message (e.g. a log message) arrives
+        deadline = time.monotonic() + timeout / 1000 if timeout else None
         done = False
 
         while not done:
+            if cancel is not None and cancel.is_set():
+                raise OdinSequencerClientCancelled()
+            if deadline is not None:
+                poll_timeout = max(0, min(100, int((deadline - time.monotonic()) * 1000)))
             socks = dict(self.poller.poll(poll_timeout))
-            poll_elapsed += poll_timeout
             if self.ctrl_socket in socks and socks[self.ctrl_socket] == zmq.POLLIN:
                 reply = self.ctrl_socket.recv()
                 response = self.response_adapter.decode(reply)
             if self.log_socket in socks and socks[self.log_socket] == zmq.POLLIN:
                 msg = self.log_socket.recv_multipart()
                 self.handle_log_message(msg)
-            elif response is not None:
+            if response is not None:
+                # Handle log messages already waiting, so that they are output before the response
+                # is returned, but don't wait indefinitely if messages are arriving continuously
+                self._drain_log_messages()
                 done = True
-            if timeout and poll_elapsed >= timeout:
+            if not done and deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("Timeout waiting for response from sequencer")
         return response
+
+    def _drain_log_messages(self, max_messages: int = 1000):
+        """Handle log messages that are already waiting, up to a maximum number.
+
+        Args:
+            max_messages: maximum number of messages to handle
+
+        """
+        for _ in range(max_messages):
+            socks = dict(self.poller.poll(0))
+            if socks.get(self.log_socket) != zmq.POLLIN:
+                break
+            self.handle_log_message(self.log_socket.recv_multipart())
 
     def handle_log_message(self, msg: List[bytes]):
         """Handle a log message received from the sequencer server.
@@ -173,6 +245,35 @@ class OdinSequencerClient:
             )
             raise OdinSequencerClientError(error_msg) from error
 
+    def request(self, method: str, params: Any = None, timeout: int | None = None,
+                cancel: threading.Event | None = None) -> Any:
+        """Send an RPC request for the specified method and return the result.
+
+        This is a lower-level alternative to the convenience methods of this class, allowing a
+        timeout to be specified for any request. Note that if a request times out, a late response
+        may still arrive and be returned as the response to a subsequent request, so the client
+        should be closed and replaced after a timeout.
+
+        Args:
+            method: The RPC method name.
+            params: Optional parameters for the method (ExecuteParams, list or dict).
+            timeout: Optional timeout in milliseconds to wait for a response.
+            cancel: Optional event which, when set from another thread, cancels waiting for the
+                response. It is checked at least every 100 ms.
+
+        Returns:
+            The result from the RPC response.
+
+        Raises:
+            OdinSequencerClientError: If an error response is received and emit_exceptions is True
+            OdinSequencerClientCancelled: If waiting for the response is cancelled
+            TimeoutError: If no response is received within the timeout
+
+        """
+        req = RpcRequest(method=method, params=params if params is not None else [],
+                         id=self._next_id())
+        return self.do_request(req, timeout=timeout, cancel=cancel)
+
     def execute(self, method: str, *args, **kwargs):
         """Execute a sequence in the sequencer.
 
@@ -190,7 +291,7 @@ class OdinSequencerClient:
         req = RpcRequest(
             method="execute",
             params=ExecuteParams(
-                scope=ExecuteScope.SEQUENCE, method=method, args=args, kwargs=kwargs
+                scope=ExecuteScope.SEQUENCE, method=method, args=list(args), kwargs=kwargs
             ),
             id=self._next_id(),
         )
@@ -201,14 +302,38 @@ class OdinSequencerClient:
             self.abort()
         return result
 
-    def get_contexts(self) -> List[str]:
-        """Retrieve the list of available context names from the sequencer.
+    def get_contexts(self) -> Dict[str, Any]:
+        """Retrieve information about the available contexts from the sequencer.
 
         Returns:
-            List of context names.
+            Dictionary keyed by context name, containing the type and docstring of each context
+            object and the signature, docstring and parameters of each of its public methods.
 
         """
         req = RpcRequest(method="get_contexts", id=self._next_id())
+        return self.do_request(req)
+
+    def get_sequences(self) -> Dict[str, Any]:
+        """Retrieve information about the sequences loaded into the sequencer.
+
+        Returns:
+            Dictionary keyed by module name, containing the docstring and parameter information
+            (kind, type, default and whether required) for each sequence provided by that module.
+
+        """
+        req = RpcRequest(method="get_sequences", id=self._next_id())
+        return self.do_request(req)
+
+    def get_status(self) -> Dict[str, Any]:
+        """Retrieve the current execution status of the sequencer.
+
+        Returns:
+            Dictionary containing the execution state ("is_executing"), the name of the running
+            sequence ("sequence", or None) and its progress ("progress": {"current", "total"},
+            both -1 if the sequence has not reported any progress).
+
+        """
+        req = RpcRequest(method="get_status", id=self._next_id())
         return self.do_request(req)
 
     def get_context(self, name: str) -> "Context":
@@ -335,7 +460,7 @@ class Context:
                 scope=ExecuteScope.CONTEXT,
                 context=self.name,
                 method=method,
-                args=args,
+                args=list(args),
                 kwargs=kwargs,
             ),
             id=self.sequencer._next_id(),

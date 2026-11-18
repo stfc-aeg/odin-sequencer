@@ -9,6 +9,7 @@ Tim Nicholls, STFC Detector Systems Software Group.
 """
 
 import logging
+import threading
 import time
 
 import zmq
@@ -26,7 +27,7 @@ from .protocol import (
     RpcRequest,
     ValidationError,
 )
-from .util import dispatched_method
+from .util import describe_exception, dispatched_method
 
 
 class RpcServer:
@@ -47,6 +48,10 @@ class RpcServer:
         """
         self.sequencer = sequencer
         self.manager = manager
+
+        # Guards sends from sequence threads against the sockets being closed at shutdown
+        self._send_lock = threading.Lock()
+        self._closed = False
 
         rpc_addr = options.get("rpc_addr", "127.0.0.1")
         ctrl_port = options.get("rpc_ctrl_port", 5555)
@@ -84,6 +89,8 @@ class RpcServer:
         self.dispatcher = {
             "ping": self.ping,
             "get_contexts": self.get_contexts,
+            "get_sequences": self.get_sequences,
+            "get_status": self.get_status,
             "execute": self.execute,
             "abort": self.abort,
             "reload": self.reload,
@@ -116,7 +123,7 @@ class RpcServer:
 
         if response:
             if isinstance(response, RpcErrorResponse):
-                logging.error("%s : %s", response.error.message, response.error.data)
+                self._log_error(client_id, response)
 
             self.ctrl_channel.send_multipart([client_id, response.encode()])
 
@@ -156,7 +163,8 @@ class RpcServer:
                 response = RpcErrorResponse(
                     id=request.id,
                     error=ErrorParams(
-                        code=RpcErrorCode.InternalError, message="Internal error", data=str(e)
+                        code=RpcErrorCode.InternalError, message="Internal error",
+                        data=describe_exception(e),
                     ),
                 )
         else:
@@ -181,9 +189,21 @@ class RpcServer:
 
         """
         if isinstance(response, RpcErrorResponse):
-            logging.error("%s : %s", response.error.message, response.error.data)
+            self._log_error(client_id, response)
 
-        self.result_tx_channel.send_multipart([client_id, response.encode()])
+        with self._send_lock:
+            if self._closed:
+                logging.debug("RPC server closed, discarding result for client %s", client_id)
+                return
+            self.result_tx_channel.send_multipart([client_id, response.encode()])
+
+    @staticmethod
+    def _log_error(client_id: bytes, response: RpcErrorResponse):
+        """Log an error response, including the identity of the client it is sent to."""
+        logging.error(
+            "%s for client id %s : %s", response.error.message,
+            client_id.decode("utf-8", errors="replace"), response.error.data
+        )
 
     def handle_result(self, msg):
         """Handle result messages and forward them to the control channel.
@@ -204,7 +224,31 @@ class RpcServer:
         """
         if level:
             message = f"{level.upper()}: {message}"
-        self.log_channel.send_string(message)
+        with self._send_lock:
+            if not self._closed:
+                self.log_channel.send_string(message)
+
+    def close(self):
+        """Close the RPC server, closing its sockets and terminating its ZeroMQ context.
+
+        This is called when the sequencer is shut down. Results and log messages sent by sequences
+        still running after this are discarded. Calling this more than once has no effect.
+        """
+        with self._send_lock:
+            if self._closed:
+                return
+            self._closed = True
+
+        for stream in (getattr(self, "ctrl_stream", None), getattr(self, "result_rx_stream", None)):
+            if stream is not None:
+                stream.close(linger=0)
+        for channel in ("log_channel", "result_tx_channel"):
+            socket = getattr(self, channel, None)
+            if socket is not None:
+                socket.close(linger=0)
+        if getattr(self, "ctx", None) is not None:
+            self.ctx.term()
+        logging.debug("Sequencer RPC server closed")
 
     @dispatched_method()
     def ping(self):
@@ -219,15 +263,41 @@ class RpcServer:
 
     @dispatched_method()
     def get_contexts(self):
-        """Get available contexts from the sequencer.
+        """Get information about available contexts from the sequencer.
 
         Returns:
-            A list of context names.
+            A dictionary keyed by context name, containing the type and docstring of each context
+            object and the signature, docstring and parameters of each of its public methods.
 
         """
-        contexts = list(self.manager.context.keys())
-        logging.debug("Getting contexts: %s", contexts)
+        contexts = self.manager.get_context_info()
+        logging.debug("Getting contexts: %s", list(contexts.keys()))
         return contexts
+
+    @dispatched_method()
+    def get_sequences(self):
+        """Get information about the sequences loaded into the sequencer.
+
+        Returns:
+            A dictionary keyed by module name, containing the docstring and parameter information
+            (kind, type, default and whether required) for each sequence provided by that module.
+
+        """
+        sequences = self.manager.get_sequence_info()
+        logging.debug("Getting sequences: %s", {k: list(v) for k, v in sequences.items()})
+        return sequences
+
+    @dispatched_method()
+    def get_status(self):
+        """Get the current execution status of the sequencer.
+
+        Returns:
+            A dictionary containing the execution state, the name of the running sequence (or
+            None) and the current and total steps of its progress (both -1 if the sequence
+            has not reported any progress).
+
+        """
+        return self.manager.get_status()
 
     @dispatched_method(in_thread=True)
     def execute(self, **params):

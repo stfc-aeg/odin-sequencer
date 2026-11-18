@@ -8,8 +8,25 @@ Tim Nicholls, STFC Detector Systems Software Group.
 from functools import wraps
 from threading import Thread
 
+from ..exceptions import SequencerError
 from .exceptions import RpcServerError
 from .protocol import ErrorParams, RpcErrorCode, RpcErrorResponse, RpcResponse
+
+
+def describe_exception(error: Exception) -> str:
+    """Describe an exception as "<type>: <message>", for reporting to RPC clients.
+
+    The sequence manager wraps exceptions raised by sequences in a SequencerError. In that case
+    the original exception is described, so that its type (e.g. ValueError) is not lost.
+
+    :param error: exception to describe
+    :return: description of the exception
+    """
+    if isinstance(error, SequencerError):
+        original = error.__cause__ or error.__context__
+        if original is not None:
+            error = original
+    return f"{type(error).__name__}: {error}"
 
 
 def dispatched_method(in_thread=False):
@@ -34,9 +51,8 @@ def dispatched_method(in_thread=False):
                         id=request_id,
                         error=ErrorParams(
                             code=e.code,
-                            message=f"RpcServerError calling method {method.__name__} "
-                                f"for client id {client_id.decode('utf-8')}",
-                                data=f"{e.message} {e.data}"
+                            message=f"Error calling method {method.__name__}",
+                            data=f"{e.message}: {e.data}",
                         ),
                     )
                 except Exception as e:
@@ -44,9 +60,8 @@ def dispatched_method(in_thread=False):
                         id=request_id,
                         error=ErrorParams(
                             code=RpcErrorCode.InternalError,
-                            message=f"Error calling method {method.__name__} "
-                            f"for client id {client_id.decode('utf-8')}",
-                            data=str(e),
+                            message=f"Error calling method {method.__name__}",
+                            data=describe_exception(e),
                         ),
                     )
 
@@ -58,7 +73,9 @@ def dispatched_method(in_thread=False):
             # If the decorated method should run in a thread, create and start one. Otherwise call
             # the method directly.
             if in_thread:
-                t = Thread(target=_target)
+                # Use a daemon thread so that a running sequence cannot prevent the sequencer from
+                # shutting down; sequences are asked to abort when the sequencer is cleaned up
+                t = Thread(target=_target, daemon=True)
                 t.start()
                 response = None
             else:
