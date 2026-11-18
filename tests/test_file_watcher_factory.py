@@ -9,7 +9,13 @@ from odin_sequencer import (FileWatcherFactory, InotifyFileWatcher,
                             StandaloneFileWatcher, SequencerError)
 import odin_sequencer.watcher as watcher
 
+# The inotify library is only available on Linux
+requires_inotify = pytest.mark.skipif(
+    not watcher.INOTIFY_IMPORTED, reason="inotify is only available on Linux"
+)
 
+
+@requires_inotify
 def test_create_file_watcher_with_inotify_as_name_without_paths():
     """
     Test that an Inotify file watcher is created when the string value
@@ -25,6 +31,7 @@ def test_create_file_watcher_with_inotify_as_name_without_paths():
     assert file_watcher.is_watching is False
 
 
+@requires_inotify
 def test_create_file_watcher_with_inotify_as_name_with_paths(shared_datadir):
     """
     Test that an Inotify file watcher is created when the string value
@@ -88,6 +95,7 @@ def test_create_file_watcher_with_not_implemented_name():
         FileWatcherFactory.create_file_watcher(name='notimplemented')
 
 
+@requires_inotify
 def test_create_file_watcher_with_inotify_imported_and_no_name():
     """
     Test that an Inotify file watcher is created when no string value
@@ -98,36 +106,26 @@ def test_create_file_watcher_with_inotify_imported_and_no_name():
     assert isinstance(file_watcher, InotifyFileWatcher)
 
 
-def test_create_file_watcher_without_inotify_imported_and_name():
+def test_create_file_watcher_without_inotify_imported_and_name(monkeypatch):
     """
     Test that a Standalone file watcher is created when no string value
     is provided but the import of the inotify library was not successful.
     """
-    inotify_imported_old_value = watcher.INOTIFY_IMPORTED
-    watcher.INOTIFY_IMPORTED = False
+    monkeypatch.setattr(watcher, "INOTIFY_IMPORTED", False)
     file_watcher = FileWatcherFactory.create_file_watcher()
 
     assert isinstance(file_watcher, StandaloneFileWatcher)
 
-    # Must set back to original value or otherwise it will be False
-    # in the other test modules despite inotify being imported
-    watcher.INOTIFY_IMPORTED = inotify_imported_old_value
 
-
-def test_create_file_watcher_with_inotify_as_name_and_without_inotify_imported():
+def test_create_file_watcher_with_inotify_as_name_and_without_inotify_imported(monkeypatch):
     """
     Test that trying to create an Inotify file watcher when the import of
     the inotify library was not successful raises an error appropriately.
     """
-    inotify_imported_old_value = watcher.INOTIFY_IMPORTED
-    watcher.INOTIFY_IMPORTED = False
+    monkeypatch.setattr(watcher, "INOTIFY_IMPORTED", False)
 
     with pytest.raises(
             SequencerError, match='The requested file watcher cannot be created '
                                         'because the inotify module could not be found'
     ):
         FileWatcherFactory.create_file_watcher(name='inotify')
-
-    # Must set back to original value or otherwise it will be False
-    # in the other test modules despite inotify being imported
-    watcher.INOTIFY_IMPORTED = inotify_imported_old_value

@@ -353,116 +353,62 @@ def test_execute_sequence_string_list_param(create_command_sequencer):
     assert log_messages[0][1] == str(new_list_val)
 
 
-def test_execute_sequence_int_list_param_int_values_passed_as_strings(create_command_sequencer):
-    file = 'sequences_with_list_params.py'
+def _list_param_path(seq_name, param_name='val'):
+    """Return the parameter tree path of the value of a list parameter of a test sequence."""
+    return f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
+
+
+@pytest.mark.parametrize("seq_name, list_val, expected_log", [
+    ('print_int_list', [0, 1], '[0, 1]'),
+    ('print_float_list', [0.5, 2.7], '[0.5, 2.7]'),
+    ('print_float_list', [1, 2], '[1.0, 2.0]'),  # ints in a float list are cast to float
+    ('print_bool_list', [True, False], '[True, False]'),
+])
+def test_execute_sequence_list_param(create_command_sequencer, seq_name, list_val,
+                                     expected_log):
+    """Test that list parameters set with values of the element type are passed to a sequence."""
+    command_sequencer = create_command_sequencer('sequences_with_list_params.py')
+    command_sequencer.set(_list_param_path(seq_name), {'value': list_val})
+
+    command_sequencer.execute_sequence(seq_name)
+    _await_execution_complete(command_sequencer)
+    log_messages = command_sequencer.get_log_messages('')['log_messages']
+
+    assert log_messages[0][1] == expected_log
+
+
+@pytest.mark.parametrize("seq_name, list_val, default", [
+    ('print_int_list', ['0', '1'], [0]),
+    ('print_float_list', ['0.5'], [1.5]),
+    ('print_bool_list', [1, 0], [False]),
+])
+def test_set_list_param_with_wrong_element_type(create_command_sequencer, seq_name, list_val,
+                                                default):
+    """Test that setting a list parameter with values of the wrong element type is rejected.
+
+    The parameter tree type-checks list elements, so values must be of the element type of the
+    default list, e.g. strings are not converted to numbers.
+    """
+    command_sequencer = create_command_sequencer('sequences_with_list_params.py')
+    path = _list_param_path(seq_name)
+
+    with pytest.raises(SequencerError, match='Type mismatch'):
+        command_sequencer.set(path, {'value': list_val})
+
+    assert command_sequencer.get(path) == {'value': default}
+
+
+def test_execute_sequence_int_list_param_bool_values(create_command_sequencer):
+    """Test that bool values in an int list parameter are rejected when the sequence is executed.
+
+    The parameter tree accepts bools in an int list, as bool is a subclass of int, but they are
+    rejected when the list is cast to the element type before execution.
+    """
     seq_name = 'print_int_list'
-    param_name = 'val'
-    path_to_seq = f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
-    new_list_val = ['0', '1']
-    data = {'value': new_list_val}
-    command_sequencer = create_command_sequencer(file)
-    command_sequencer.set(path_to_seq, data)
+    command_sequencer = create_command_sequencer('sequences_with_list_params.py')
+    command_sequencer.set(_list_param_path(seq_name), {'value': [True, False]})
 
-    command_sequencer.execute_sequence(seq_name)
-    _await_execution_complete(command_sequencer)
-    log_messages = command_sequencer.get_log_messages('')['log_messages']
-
-    assert log_messages[0][1] == '[0, 1]'
-
-
-def test_execute_sequence_int_list_param_non_int_values_passed_as_strings(create_command_sequencer):
-    file = 'sequences_with_list_params.py'
-    seq_name = 'print_int_list'
-    param_name = 'val'
-    path_to_seq = f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
-    new_list_val = ['False', 'test']
-    data = {'value': new_list_val}
-    command_sequencer = create_command_sequencer(file)
-    command_sequencer.set(path_to_seq, data)
-
-    with pytest.raises(
-            SequencerError, match="Invalid list: {} - '{}' is not an int value".format(
-                param_name, new_list_val[0])
-    ):
-        command_sequencer.execute_sequence(seq_name)
-
-    log_messages = command_sequencer.get_log_messages('')['log_messages']
-    assert command_sequencer.manager.is_executing is False
-    assert len(log_messages) == 0
-
-
-def test_execute_sequence_float_list_param_float_values_passed_as_strings(create_command_sequencer):
-    file = 'sequences_with_list_params.py'
-    seq_name = 'print_float_list'
-    param_name = 'val'
-    path_to_seq = f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
-    new_list_val = ['0.5', '2.7']
-    data = {'value': new_list_val}
-    command_sequencer = create_command_sequencer(file)
-    command_sequencer.set(path_to_seq, data)
-
-    command_sequencer.execute_sequence(seq_name)
-    _await_execution_complete(command_sequencer)
-    log_messages = command_sequencer.get_log_messages('')['log_messages']
-
-    assert log_messages[0][1] == '[0.5, 2.7]'
-
-
-def test_execute_sequence_float_list_param_non_float_values_passed_as_strings(
-                                                                        create_command_sequencer):
-    file = 'sequences_with_list_params.py'
-    seq_name = 'print_float_list'
-    param_name = 'val'
-    path_to_seq = f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
-    new_list_val = ['False', 'test']
-    data = {'value': new_list_val}
-    command_sequencer = create_command_sequencer(file)
-    command_sequencer.set(path_to_seq, data)
-
-    with pytest.raises(
-            SequencerError, match="Invalid list: {} - '{}' is not a float value".format(
-                param_name, new_list_val[0])
-    ):
-        command_sequencer.execute_sequence(seq_name)
-
-    log_messages = command_sequencer.get_log_messages('')['log_messages']
-    assert command_sequencer.manager.is_executing is False
-    assert len(log_messages) == 0
-
-
-def test_execute_sequence_float_list_param_bool_values_passed_as_strings(
-                                                                    create_command_sequencer):
-    file = 'sequences_with_list_params.py'
-    seq_name = 'print_bool_list'
-    param_name = 'val'
-    path_to_seq = f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
-    new_list_val = ['True', 'False']
-    data = {'value': new_list_val}
-    command_sequencer = create_command_sequencer(file)
-    command_sequencer.set(path_to_seq, data)
-
-    command_sequencer.execute_sequence(seq_name)
-    _await_execution_complete(command_sequencer)
-    log_messages = command_sequencer.get_log_messages('')['log_messages']
-
-    assert log_messages[0][1] == '[True, False]'
-
-
-def test_execute_sequence_float_list_param_non_bool_values_passed_as_strings(
-                                                                        create_command_sequencer):
-    file = 'sequences_with_list_params.py'
-    seq_name = 'print_bool_list'
-    param_name = 'val'
-    path_to_seq = f'sequence_modules/sequences_with_list_params/{seq_name}/{param_name}/value'
-    new_list_val = ['1', 'test']
-    data = {'value': new_list_val}
-    command_sequencer = create_command_sequencer(file)
-    command_sequencer.set(path_to_seq, data)
-
-    with pytest.raises(
-            SequencerError, match="Invalid list: {} - '{}' is not a bool value".format(
-                param_name, new_list_val[0])
-    ):
+    with pytest.raises(SequencerError, match="Invalid list: val - 'True' is not an int value"):
         command_sequencer.execute_sequence(seq_name)
 
     log_messages = command_sequencer.get_log_messages('')['log_messages']

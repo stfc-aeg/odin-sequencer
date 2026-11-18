@@ -9,8 +9,14 @@ that the separate thread on which the file watcher runs is stopped.
 
 import pytest
 from odin_sequencer import InotifyFileWatcher, SequencerError
+import odin_sequencer.watcher as watcher
 from .testutils import (modify_test_reload_module_file, modify_with_dependency_module_file,
                         await_queue_size, get_last_modified_file_time, was_file_modified)
+
+# The inotify library is only available on Linux
+pytestmark = pytest.mark.skipif(
+    not watcher.INOTIFY_IMPORTED, reason="inotify is only available on Linux"
+)
 
 
 @pytest.fixture
