@@ -5,3 +5,123 @@ Usage
 To use Command Sequencer in a project::
 
     import odin_sequencer
+
+
+MCP server
+==========
+
+odin-sequencer includes a standalone `Model Context Protocol <https://modelcontextprotocol.io>`_
+(MCP) server, ``odin-sequencer-mcp``, which allows AI agents such as Claude Code to discover and
+execute sequences, and to call allowed context methods. The MCP server runs as a separate process
+and communicates with the sequencer only through its RPC interface, so it never runs inside the
+odin-control server.
+
+Installation
+------------
+
+The MCP server requires Python 3.10 or later. Install it with the ``mcp`` extra::
+
+    pip install "odin-sequencer[mcp]"
+
+Enabling RPC in the sequencer
+-----------------------------
+
+The sequencer adapter must have its RPC server enabled. See ``config/odin_sequencer_rpc.cfg`` for
+an example::
+
+    [adapter.odin_sequencer]
+    module = odin_sequencer.adapter.SequencerAdapter
+    sequence_location = examples/rpc/sequences
+    enable_rpc = true
+    rpc_addr = 127.0.0.1
+    rpc_ctrl_port = 5555
+    rpc_log_port = 6666
+
+Running and configuring the MCP server
+--------------------------------------
+
+The MCP server is normally launched by the agent's MCP client, using the stdio transport. It can
+also serve the streamable HTTP transport (``--transport streamable-http``).
+
+Options can be given on the command line and/or in an INI-style configuration file specified with
+``--config``. Command-line options take priority over the file, which takes priority over the
+defaults. Unknown sections or options in the file are rejected, so that a typo cannot silently
+change the configuration. Run ``odin-sequencer-mcp --help`` for the full list of options. An
+annotated example is provided in ``config/mcp_server.cfg``::
+
+    [sequencer]
+    address = 127.0.0.1    ; sequencer RPC server address and ports
+    ctrl_port = 5555
+    log_port = 6666
+
+    [server]
+    transport = stdio      ; stdio or streamable-http
+    host = 127.0.0.1       ; host and port for streamable-http
+    port = 8000
+    log_level = WARNING    ; diagnostics are written to stderr
+    max_log_lines = 200    ; new log lines returned in each execution status
+    log_buffer_size = 2000 ; recent log lines retained, available via get_recent_logs
+
+    [context]
+    timeout = 60           ; timeout for context method calls, in seconds
+    allow =
+        test_device.read_reg
+        test_device.write_reg
+
+Context method allowlist
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Context objects often control hardware directly, so calls to context methods are **disabled by
+default**. To allow them, list glob patterns of the form ``context.method`` in the ``allow`` option
+of the ``[context]`` section, one per line or comma-separated, or with one or more
+``--allow-context-method`` command-line options, e.g. ``--allow-context-method 'psu.get_*'``.
+Patterns given on the command line replace those in the file rather than adding to them, so the
+effective allowlist always comes from a single place. It is logged at the ``INFO`` level when the
+server starts.
+
+Only allowed methods are shown to the agent, and calls to any other method are refused by the MCP
+server, whatever the agent or its client does.
+
+Connecting Claude Code
+----------------------
+
+Register the server with Claude Code, using absolute paths::
+
+    claude mcp add --scope local odin-sequencer -- \
+        /path/to/venv/bin/odin-sequencer-mcp --config /path/to/mcp_server.cfg
+
+Then start a new Claude Code session and check the connection with ``/mcp``. Use
+``--scope project`` instead to share the configuration with others via a ``.mcp.json`` file in the
+project.
+
+Safety: requiring confirmation of actions
+-----------------------------------------
+
+The MCP server marks its tools that can change the state of the system (``execute_sequence``,
+``abort_sequence``, ``reload_sequences`` and ``call_context_method``) as destructive, and its
+discovery and status tools as read-only. These annotations are hints to the client only: depending
+on its permission mode, a client may run any tool without asking. For example, Claude Code in auto
+mode runs MCP tools without prompting unless permission rules say otherwise.
+
+When the sequencer controls real hardware, require a person to confirm each action by adding
+``ask`` permission rules for the tools that change things, e.g. in the project's
+``.claude/settings.json`` or the user's ``~/.claude/settings.json``:
+
+.. code-block:: json
+
+    {
+      "permissions": {
+        "ask": [
+          "mcp__odin-sequencer__execute_sequence",
+          "mcp__odin-sequencer__abort_sequence",
+          "mcp__odin-sequencer__reload_sequences",
+          "mcp__odin-sequencer__call_context_method"
+        ]
+      }
+    }
+
+The tool names include the name the server was registered with (``odin-sequencer`` above). The
+discovery and status tools are left unprompted. Note that permission rules are enforced by the
+client, whereas the context method allowlist is enforced by the MCP server itself; use the
+allowlist to restrict which hardware operations are possible at all, and permission rules to
+require confirmation of those that are.

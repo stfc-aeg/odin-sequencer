@@ -48,10 +48,17 @@ process_queue = [
 rpc = [
     "pyzmq"
 ]
+mcp = [
+    "mcp>=2.3; python_version >= '3.10'",
+    "pyzmq",
+]
 test = [
     "h5py",
     "numpy",
 ]
+
+[project.scripts]
+odin-sequencer-mcp = "odin_sequencer.mcp.server:main"
 
 [project.urls]
 GitHub = "https://github.com/stfc-aeg/odin-sequencer.git"
