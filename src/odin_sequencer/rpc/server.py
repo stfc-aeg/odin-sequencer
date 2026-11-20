@@ -318,11 +318,21 @@ class RpcServer:
         match msg.scope:
             case ExecuteScope.SEQUENCE:
                 # Execute in sequence scope
+                logging.debug(
+                    "Executing sequence %s with args %s and kwargs %s",
+                    msg.method, msg.args, msg.kwargs
+                )
                 result = self.manager.execute(msg.method, *msg.args, **msg.kwargs)
+                logging.debug("Execution of sequence %s completed", msg.method)
             case ExecuteScope.CONTEXT:
                 # Execute in context scope
+                logging.debug(
+                    "Calling context method %s.%s with args %s and kwargs %s",
+                    msg.context, msg.method, msg.args, msg.kwargs
+                )
                 ctx = self.manager._get_context(msg.context)
                 result = getattr(ctx, msg.method)(*msg.args, **msg.kwargs)
+                logging.debug("Call of context method %s.%s completed", msg.context, msg.method)
             case _:
                 raise RpcServerError(
                     code=RpcErrorCode.InvalidScope, message="Invalid scope", data=msg.scope
