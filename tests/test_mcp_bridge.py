@@ -178,6 +178,59 @@ def test_start_with_unknown_parameter(make_bridge):
         make_bridge().start_sequence("add", {"c": 1})
 
 
+def test_sequence_info_cached_between_executions(make_bridge, sequencer):
+    """Test that sequence information is fetched once while the sequences version is unchanged."""
+    bridge = make_bridge()
+    for a in (1, 2, 3):
+        bridge.start_sequence("add", {"a": a})
+        assert run_to_completion(bridge)["result"] == a
+
+    assert sequencer.request_counts["get_sequences"] == 1
+
+
+def test_cached_sequence_info_still_validates(make_bridge, sequencer):
+    """Test that unknown sequences and parameters are rejected using cached information."""
+    bridge = make_bridge()
+    bridge.start_sequence("add")
+    run_to_completion(bridge)
+
+    with pytest.raises(BridgeError, match="Unknown sequence 'nope'"):
+        bridge.start_sequence("nope")
+    with pytest.raises(BridgeError, match="Unknown parameter.*'add': c"):
+        bridge.start_sequence("add", {"c": 1})
+    assert sequencer.request_counts["get_sequences"] == 1
+
+
+@pytest.mark.parametrize("change", ["add_sequence", "reload"])
+def test_sequence_info_refetched_when_version_changes(make_bridge, sequencer, change):
+    """Test that sequence information is fetched again after the loaded sequences change."""
+    bridge = make_bridge()
+    bridge.start_sequence("add")
+    run_to_completion(bridge)
+
+    if change == "add_sequence":
+        sequencer.add_sequence("double", lambda seq, x=0: 2 * x, {"x": INT_PARAM})
+        bridge.start_sequence("double", {"x": 4})
+        assert run_to_completion(bridge)["result"] == 8
+    else:
+        assert bridge.reload_sequences() is True
+        bridge.start_sequence("add")
+        run_to_completion(bridge)
+
+    assert sequencer.request_counts["get_sequences"] == 2
+
+
+def test_sequence_info_fetched_every_time_without_version(make_bridge, sequencer):
+    """Test that sequence information is fetched for every execution if no version is reported."""
+    sequencer.report_version = False
+    bridge = make_bridge()
+    for _ in range(2):
+        bridge.start_sequence("add")
+        run_to_completion(bridge)
+
+    assert sequencer.request_counts["get_sequences"] == 2
+
+
 def test_execute_sequence_completes(make_bridge):
     """Test that an executed sequence completes with its result and logs."""
     bridge = make_bridge()

@@ -293,8 +293,9 @@ class RpcServer:
 
         Returns:
             A dictionary containing the execution state, the name of the running sequence (or
-            None) and the current and total steps of its progress (both -1 if the sequence
-            has not reported any progress).
+            None), the current and total steps of its progress (both -1 if the sequence
+            has not reported any progress) and the sequences version, which changes whenever
+            the loaded sequences may have changed, so that clients can cache sequence information.
 
         """
         return self.manager.get_status()

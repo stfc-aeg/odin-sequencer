@@ -16,7 +16,7 @@ import fnmatch
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..rpc.client import OdinSequencerClient, OdinSequencerClientCancelled, OdinSequencerClientError
 from ..rpc.protocol import ExecuteParams, ExecuteScope
@@ -281,6 +281,9 @@ class SequencerBridge:
 
         self._state_lock = threading.Lock()
         self._execution: Optional[_Execution] = None
+        # Sequence information used to validate executions, with the sequences version reported
+        # by the sequencer when it was fetched; only accessed with the state lock held
+        self._sequence_cache: Optional[Tuple[int, Dict[str, Any]]] = None
 
     def _new_exec_slot(self) -> _ClientSlot:
         """Create the slot for the execution client, which captures sequence log messages.
@@ -422,7 +425,8 @@ class SequencerBridge:
     def get_status(self) -> Dict[str, Any]:
         """Return the execution status reported by the sequencer.
 
-        :return: status dictionary, including "is_executing", "sequence" and "progress"
+        :return: status dictionary, including "is_executing", "sequence", "progress" and
+                 "sequences_version"
         :raises BridgeError: if the request to the sequencer fails
         """
         return self._control_request("get_status")
@@ -431,15 +435,46 @@ class SequencerBridge:
     # Sequence execution
     # ----------------------------------------------------------------------------------------
 
-    def _validate_sequence(self, name: str, params: Dict[str, Any]) -> None:
+    def _sequences_for_validation(self, version: Optional[int]) -> Dict[str, Any]:
+        """Return sequence information for validating executions, fetching it only if needed.
+
+        The information is cached with the sequences version reported by the sequencer, and
+        fetched again only when the version changes, i.e. when the loaded sequences may have
+        changed. If the sequencer reloads between reporting the version and returning the
+        information, newer information is cached under the older version, so it is fetched again
+        next time; the cache is never stale for the version it is held under. If the sequencer
+        does not report a version, the information is fetched every time. The caller must hold
+        the state lock.
+
+        :param version: sequences version from the sequencer status, or None if not reported
+        :return: dictionary of sequence information keyed by module name, then sequence name
+        :raises BridgeError: if the request to the sequencer fails
+        """
+        if version is not None and self._sequence_cache is not None:
+            cached_version, sequences = self._sequence_cache
+            if cached_version == version:
+                return sequences
+
+        sequences = self.list_sequences()
+        if version is not None:
+            self._sequence_cache = (version, sequences)
+        return sequences
+
+    def _validate_sequence(
+        self, name: str, params: Dict[str, Any], version: Optional[int] = None
+    ) -> None:
         """Check that the sequence exists and the parameters are valid for it.
+
+        The caller must hold the state lock.
 
         :param name: name of the sequence
         :param params: keyword arguments for the sequence
+        :param version: sequences version from the sequencer status, used to decide whether
+                        cached sequence information can be used
         :raises BridgeError: if the sequence does not exist, a parameter is not accepted by it,
                              or the sequencer cannot be contacted
         """
-        sequences = self.list_sequences()
+        sequences = self._sequences_for_validation(version)
         for module_sequences in sequences.values():
             if name in module_sequences:
                 seq_params = module_sequences[name].get("params", {})
@@ -467,7 +502,6 @@ class SequencerBridge:
                              executing, or the sequencer cannot be contacted
         """
         params = dict(params or {})
-        self._validate_sequence(name, params)
 
         with self._state_lock:
             if self._execution and not self._execution.done.is_set():
@@ -484,6 +518,8 @@ class SequencerBridge:
                     f"Sequence '{status.get('sequence')}' is already executing on the sequencer "
                     "(started by another client). Wait for it to complete or abort it."
                 )
+
+            self._validate_sequence(name, params, status.get("sequences_version"))
 
             # Connect the execution client now so that connection errors are reported directly,
             # and discard log messages queued since the last execution (e.g. from context calls)

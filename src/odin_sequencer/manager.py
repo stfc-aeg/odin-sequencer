@@ -64,6 +64,9 @@ class SequenceManager:
         self._progress = {}
         self._is_executing = False
         self._current_sequence = None
+        # Incremented whenever the loaded sequences may have changed, so that clients can tell
+        # when cached sequence information needs to be refreshed
+        self._sequences_version = 0
 
         self.reset_progress()
 
@@ -84,7 +87,18 @@ class SequenceManager:
                                 String or Path.
         :param resolve: resolve loaded modules if True (default true)
         """
+        try:
+            self._load(path_or_paths, resolve)
+        finally:
+            # Count every load, even one that fails part-way, since modules may have been added
+            self._sequences_version += 1
 
+    def _load(self, path_or_paths, resolve):
+        """Load sequence module files into the manager, as described for load.
+
+        :param path_or_paths: names of file and directory paths to load
+        :param resolve: resolve loaded modules if True
+        """
         if not isinstance(path_or_paths, list):
             path_or_paths = [path_or_paths]
 
@@ -372,6 +386,8 @@ class SequenceManager:
             del self.requires[name]
             del self.sequence_modules[name]
             del self.file_paths[name]
+
+        self._sequences_version += 1
 
     def enable_module_watching(self):
         """ Enable watching for modifications in all modules that are currently loaded in the
@@ -849,8 +865,9 @@ class SequenceManager:
         """Get JSON-serialisable information about the current execution status.
 
         :return: dictionary containing the execution state, the name of the running sequence (or
-                 None) and the current and total steps of its progress (both -1 if the
-                 sequence has not reported any progress)
+                 None), the current and total steps of its progress (both -1 if the
+                 sequence has not reported any progress) and the sequences version, which
+                 changes whenever the loaded sequences may have changed (e.g. on reload)
         """
         sequence = self._current_sequence
         # Sequences executed as attributes of the manager are run via an alias with a trailing
@@ -862,7 +879,16 @@ class SequenceManager:
             "is_executing": self._is_executing,
             "sequence": sequence,
             "progress": dict(self._progress),
+            "sequences_version": self._sequences_version,
         }
+
+    @property
+    def sequences_version(self):
+        """Get the sequences version, which changes whenever the loaded sequences may change.
+
+        :return: the sequences version
+        """
+        return self._sequences_version
 
     @property
     def is_executing(self):

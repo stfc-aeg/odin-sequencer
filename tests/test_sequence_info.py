@@ -247,7 +247,8 @@ def status_manager(tmp_path):
 def test_get_status_idle():
     """Test the status of a manager that is not executing a sequence."""
     assert SequenceManager().get_status() == {
-        "is_executing": False, "sequence": None, "progress": {"current": -1, "total": -1}
+        "is_executing": False, "sequence": None, "progress": {"current": -1, "total": -1},
+        "sequences_version": 0,
     }
 
 
@@ -260,9 +261,10 @@ def test_get_status_during_execution(status_manager, call):
     else:
         manager.probe(steps=5)
 
-    assert recorder.statuses == [
-        {"is_executing": True, "sequence": "probe", "progress": {"current": 1, "total": 5}}
-    ]
+    assert recorder.statuses == [{
+        "is_executing": True, "sequence": "probe", "progress": {"current": 1, "total": 5},
+        "sequences_version": manager.sequences_version,
+    }]
     status = manager.get_status()
     assert status["is_executing"] is False
     assert status["sequence"] is None
@@ -293,3 +295,39 @@ def test_get_status_is_json_serialisable(status_manager):
     """Test that the status can be serialised to JSON."""
     manager, _ = status_manager
     json.dumps(manager.get_status())
+
+
+def test_sequences_version_changes_on_load_and_reload(status_manager, tmp_path):
+    """Test that the sequences version changes when sequences are loaded or reloaded."""
+    manager, _ = status_manager
+    version = manager.sequences_version
+    assert manager.get_status()["sequences_version"] == version
+
+    manager.reload()
+    assert manager.sequences_version > version
+    version = manager.sequences_version
+
+    other_path = tmp_path / "other_sequences.py"
+    other_path.write_text("provides = ['other']\n\ndef other():\n    pass\n")
+    manager.load(other_path)
+    assert manager.sequences_version > version
+
+
+def test_sequences_version_changes_on_failed_load(status_manager, tmp_path):
+    """Test that the sequences version changes even if loading fails part-way."""
+    manager, _ = status_manager
+    version = manager.sequences_version
+    bad_path = tmp_path / "bad_sequences.py"
+    bad_path.write_text("provides = ['bad']\n\ndef bad(:\n")
+
+    with pytest.raises(SequencerError):
+        manager.load(bad_path)
+    assert manager.sequences_version > version
+
+
+def test_sequences_version_unchanged_on_execute(status_manager):
+    """Test that executing a sequence does not change the sequences version."""
+    manager, _ = status_manager
+    version = manager.sequences_version
+    manager.execute("probe", steps=2)
+    assert manager.sequences_version == version

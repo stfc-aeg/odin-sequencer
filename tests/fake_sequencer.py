@@ -5,6 +5,7 @@ handling. FakeClient mimics the OdinSequencerClient request interface, deliverin
 emitted by sequences to every connected client, as the real RPC log channel does.
 """
 
+import collections
 import threading
 import time
 
@@ -39,11 +40,15 @@ class FakeSequencer:
         self.progress = {"current": -1, "total": -1}
         self.abort_flag = False
         self.external_execution = False
+        self.sequences_version = 0
+        self.report_version = True  # if cleared, get_status omits sequences_version
+        self.request_counts = collections.Counter()  # requests received, by method
         self.lock = threading.Lock()
 
     def add_sequence(self, name, func, params=None, doc="", module="test_module"):
         """Add a sequence. func is called as func(seq, **kwargs), where seq is this object."""
         self.sequences[name] = (func, module, {"doc": doc, "params": params or {}})
+        self.sequences_version += 1
 
     def add_context(self, name, obj, info):
         """Add a context object with its context info."""
@@ -68,13 +73,16 @@ class FakeSequencer:
     def get_status(self):
         """Return the execution status, as get_status does."""
         executing = self.is_executing or self.external_execution
-        return {
+        status = {
             "is_executing": executing,
             "sequence": self.current if self.is_executing else (
                 "external_seq" if self.external_execution else None
             ),
             "progress": dict(self.progress),
         }
+        if self.report_version:
+            status["sequences_version"] = self.sequences_version
+        return status
 
     def execute_sequence(self, name, kwargs):
         """Execute a sequence, tracking execution state and mapping errors to client errors."""
@@ -127,6 +135,7 @@ class FakeClient:
     def request(self, method, params=None, timeout=None, cancel=None):
         """Handle an RPC request using the fake sequencer state."""
         seq = self.sequencer
+        seq.request_counts[method] += 1
         if seq.unreachable:
             raise TimeoutError("Timeout waiting for response from sequencer")
         if seq.request_error is not None:
@@ -139,6 +148,7 @@ class FakeClient:
         if method == "get_status":
             return seq.get_status()
         if method == "reload":
+            seq.sequences_version += 1
             return True
         if method == "abort":
             return seq.abort(timeout)
