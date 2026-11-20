@@ -136,15 +136,6 @@ def build_server(  # noqa: C901
     """
     server = MCPServer(name="odin-sequencer", instructions=INSTRUCTIONS)
 
-    async def wait_for_execution(ctx: Context, wait_s: float) -> dict[str, Any]:
-        """Wait for the current execution using the server's polling settings.
-
-        :param ctx: the MCP request context, used to report progress to the client
-        :param wait_s: maximum time in seconds to wait for the execution to complete
-        :return: status snapshot of the execution
-        """
-        return await _wait_for_execution(bridge, ctx, wait_s, poll_interval, max_wait_s)
-
     @server.tool(annotations=READ_ONLY)
     async def list_sequences() -> dict[str, Any]:
         """List the sequences loaded into the sequencer.
@@ -194,7 +185,7 @@ def build_server(  # noqa: C901
         :param wait_s: maximum time in seconds to wait for the sequence to complete
         """
         await _call(bridge.start_sequence, name, params or {})
-        return await wait_for_execution(ctx, wait_s)
+        return await _wait_for_execution(bridge, ctx, wait_s, poll_interval, max_wait_s)
 
     @server.tool(annotations=READ_ONLY)
     async def get_execution_status(ctx: Context, wait_s: float = 30.0) -> dict[str, Any]:
@@ -206,7 +197,7 @@ def build_server(  # noqa: C901
 
         :param wait_s: maximum time in seconds to wait for a running sequence to complete
         """
-        return await wait_for_execution(ctx, wait_s)
+        return await _wait_for_execution(bridge, ctx, wait_s, poll_interval, max_wait_s)
 
     @server.tool(annotations=DESTRUCTIVE)
     async def abort_sequence() -> dict[str, Any]:
@@ -229,7 +220,9 @@ def build_server(  # noqa: C901
 
         Context methods may act directly on the system (e.g. hardware), so read the method's
         docstring with list_contexts first. Pass parameters whose kind is "positional_only" or
-        "var_positional" in args, in order, and all others by name in kwargs.
+        "var_positional" in args, in order, and all others by name in kwargs. Calls are
+        refused while a sequence is executing, unless the server allows them: sequences access
+        the hardware they need themselves while running.
 
         Returns {"result": ...} with the method's return value, converted to JSON. Numpy arrays
         are returned with their "dtype", "shape" and "data", or summarised if they are large.
@@ -306,6 +299,10 @@ def main(argv: Optional[list[str]] = None) -> None:
             "Context method calls allowed from %s: %s", config.allow_context_methods_source,
             ", ".join(config.allow_context_methods)
         )
+        logger.info(
+            "Context method calls while a sequence is executing are %s",
+            "allowed" if config.allow_context_during_execution else "refused"
+        )
     else:
         logger.info("Context method calls are disabled")
 
@@ -313,6 +310,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         config.address, config.ctrl_port, config.log_port,
         allowed_context_methods=config.allow_context_methods,
         context_timeout=config.context_timeout,
+        allow_context_during_execution=config.allow_context_during_execution,
         max_log_lines=config.max_log_lines,
         log_buffer_size=config.log_buffer_size,
     )

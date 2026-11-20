@@ -22,9 +22,11 @@ the file, which takes priority over default values. An example file:
     allow =
         test_device.read_*
         test_device.write_reg
+    allow_during_execution = false
 
 The [context] allow option lists glob patterns of context methods that agents may call, one per
-line or comma-separated. Patterns given on the command line replace those in the file.
+line or comma-separated. Patterns given on the command line replace those in the file. Context
+method calls are refused while a sequence is executing, unless allow_during_execution is true.
 
 Tim Nicholls, STFC Detector Systems Software Group.
 """
@@ -53,6 +55,7 @@ class McpServerConfig:
     max_log_lines: int = 200
     log_buffer_size: int = 2000
     context_timeout: float = 60.0
+    allow_context_during_execution: bool = False
     allow_context_methods: List[str] = field(default_factory=list)
     config_file: Optional[str] = None
     allow_context_methods_source: str = "none"
@@ -88,6 +91,28 @@ def positive_int(value: str) -> int:
 # Used in argparse and config file error messages, e.g. "expected positive integer"
 positive_int.__name__ = "positive integer"
 
+_BOOLEAN_VALUES = {
+    "true": True, "yes": True, "on": True, "1": True,
+    "false": False, "no": False, "off": False, "0": False,
+}
+
+
+def boolean(value: str) -> bool:
+    """Convert a string to a boolean, accepting the same values as configparser.
+
+    :param value: string to convert, e.g. "true", "yes", "on" or "1" for True (case-insensitive)
+    :return: the boolean value
+    :raises ValueError: if the value is not a recognised boolean
+    """
+    try:
+        return _BOOLEAN_VALUES[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"{value} is not a boolean") from None
+
+
+# Used in config file error messages, e.g. "expected boolean"
+boolean.__name__ = "boolean"
+
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 TRANSPORTS = ("stdio", "streamable-http")
 
@@ -109,6 +134,11 @@ OPTIONS = (
             "number of recent sequence log lines retained by the server", positive_int),
     _Option("context_timeout", "context", "timeout", "--context-timeout",
             "timeout in seconds for context method calls", float),
+    _Option("allow_context_during_execution", "context", "allow_during_execution",
+            "--allow-context-during-execution",
+            "allow context method calls while a sequence is executing. Sequences are expected to "
+            "access the hardware they need themselves while running, so such calls are refused "
+            "unless this is enabled", boolean),
     _Option("allow_context_methods", "context", "allow", "--allow-context-method",
             "allow calls to context methods matching a glob pattern of the form "
             "'context.method', e.g. 'test_device.read_reg' or 'psu.*'. May be repeated, and "
@@ -137,6 +167,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help_text = option.help
         if option.multiple:
             kwargs.update(action="append", metavar="PATTERN")
+        elif option.option_type is boolean:
+            # Provides --option and --no-option, so the file value can be overridden either way
+            kwargs.update(action=argparse.BooleanOptionalAction)
+            help_text += f" (default: {_DEFAULTS[option.name]})"
         else:
             kwargs.update(type=option.option_type, choices=option.choices)
             help_text += f" (default: {_DEFAULTS[option.name]})"

@@ -216,6 +216,7 @@ class SequencerBridge:
         allowed_context_methods: Iterable[str] = (),
         control_timeout: float = 10.0,
         context_timeout: float = 60.0,
+        allow_context_during_execution: bool = False,
         log_buffer_size: int = 2000,
         max_log_lines: int = 200,
         max_array_elements: int = 1000,
@@ -232,6 +233,10 @@ class SequencerBridge:
                                         method calls must match; context calls are disabled if empty
         :param control_timeout: timeout in seconds for control requests
         :param context_timeout: timeout in seconds for context method calls
+        :param allow_context_during_execution: allow context method calls while a sequence is
+                                               executing; they are refused if False, since
+                                               sequences are expected to access the hardware
+                                               they need themselves while running
         :param log_buffer_size: maximum number of captured log lines retained
         :param max_log_lines: maximum number of log lines returned in a single status snapshot
         :param max_array_elements: arrays larger than this are summarised rather than returned
@@ -246,6 +251,7 @@ class SequencerBridge:
         self.allowed_context_methods = list(allowed_context_methods)
         self.control_timeout_ms = int(control_timeout * 1000)
         self.context_timeout_ms = int(context_timeout * 1000)
+        self.allow_context_during_execution = allow_context_during_execution
         self.max_log_lines = max_log_lines
         self.max_array_elements = max_array_elements
         self.lost_grace = lost_grace
@@ -749,8 +755,14 @@ class SequencerBridge:
         :param method: name of the method to call
         :param args: positional arguments for the method
         :param kwargs: keyword arguments for the method
+        Unless allow_context_during_execution is set, the call is refused if a sequence is
+        executing, whether started by this server or another client. The sequencer status is
+        checked immediately before the call, so this protects against calls made while a sequence
+        is known to be running, not against a sequence started at the same moment.
+
         :return: the JSON-serialisable result of the method call
-        :raises BridgeError: if the method is not allowed or the call fails
+        :raises BridgeError: if the method is not allowed, a sequence is executing, or the call
+                             fails
         """
         if not self.allowed_context_methods:
             raise BridgeError(
@@ -762,6 +774,14 @@ class SequencerBridge:
                 f"Calling '{context}.{method}' is not allowed. Use list_contexts to see the "
                 "methods that can be called."
             )
+        if not self.allow_context_during_execution:
+            status = self.get_status()
+            if status.get("is_executing"):
+                raise BridgeError(
+                    "Context method calls are not allowed while a sequence is executing "
+                    f"('{status.get('sequence')}'). Sequences access the hardware they need "
+                    "themselves while running. Wait for the sequence to complete or abort it."
+                )
 
         params = ExecuteParams(
             scope=ExecuteScope.CONTEXT, context=context, method=method, args=list(args or []),

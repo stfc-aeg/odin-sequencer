@@ -67,6 +67,7 @@ annotated example is provided in ``config/mcp_server.cfg``::
     allow =
         test_device.read_reg
         test_device.write_reg
+    allow_during_execution = false
 
 Context method allowlist
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -81,6 +82,21 @@ server starts.
 
 Only allowed methods are shown to the agent, and calls to any other method are refused by the MCP
 server, whatever the agent or its client does.
+
+Context method calls while a sequence is executing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A sequence that needs to read or poll hardware while it runs is expected to do so itself, rather
+than relying on a controlling client or agent to do it. Calling context methods while a sequence is
+executing could interfere with the hardware the sequence is driving, so by default the MCP server
+refuses context method calls while any sequence is executing, whether started by the MCP server or
+another client. To allow them, set ``allow_during_execution = true`` in the ``[context]`` section,
+or use ``--allow-context-during-execution`` (``--no-allow-context-during-execution`` overrides a
+setting in the file).
+
+The sequencer status is checked immediately before each call, so this guards against calls made
+while a sequence is known to be running; it does not prevent a sequence started by another client
+at the same moment.
 
 Connecting Claude Code
 ----------------------

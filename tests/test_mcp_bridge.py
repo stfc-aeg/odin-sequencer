@@ -134,6 +134,38 @@ def test_call_context_method_allowed(make_bridge):
     }
 
 
+def test_call_context_method_refused_while_executing(make_bridge, sequencer,
+                                                     blocking_sequence):
+    """Test that context method calls are refused while this bridge's sequence is executing."""
+    bridge = make_bridge(allowed_context_methods=["test_device.*"])
+    bridge.start_sequence("blocker")
+    wait_until(lambda: sequencer.is_executing)
+
+    with pytest.raises(BridgeError, match=r"while a sequence is executing \('blocker'\)"):
+        bridge.call_context_method("test_device", "read_reg")
+
+    blocking_sequence.set()
+    run_to_completion(bridge)
+    assert bridge.call_context_method("test_device", "read_reg") == 123
+
+
+def test_call_context_method_refused_while_executing_elsewhere(make_bridge, sequencer):
+    """Test that context method calls are refused while another client's sequence executes."""
+    sequencer.external_execution = True
+    bridge = make_bridge(allowed_context_methods=["test_device.*"])
+    with pytest.raises(BridgeError, match="while a sequence is executing \\('external_seq'\\)"):
+        bridge.call_context_method("test_device", "read_reg")
+
+
+def test_call_context_method_allowed_while_executing(make_bridge, sequencer):
+    """Test that context method calls can be allowed while a sequence is executing."""
+    sequencer.external_execution = True
+    bridge = make_bridge(
+        allowed_context_methods=["test_device.*"], allow_context_during_execution=True
+    )
+    assert bridge.call_context_method("test_device", "read_reg") == 123
+
+
 def test_start_unknown_sequence(make_bridge):
     """Test that starting an unknown sequence reports the available sequences."""
     with pytest.raises(BridgeError, match="Unknown sequence 'nope'.*add, fail"):

@@ -26,6 +26,7 @@ allow =
     test_device.read_*
     # A commented-out pattern
     test_device.write_reg
+allow_during_execution = yes
 """
 
 
@@ -77,7 +78,7 @@ def test_file_options(write_config):
         address="192.168.0.10", ctrl_port=15555, log_port=16666,
         transport="streamable-http", host="0.0.0.0", port=9000, log_level="INFO",
         max_log_lines=50, log_buffer_size=500,
-        context_timeout=12.5,
+        context_timeout=12.5, allow_context_during_execution=True,
         allow_context_methods=["test_device.read_*", "test_device.write_reg"],
         config_file=path, allow_context_methods_source=f"config file {path}",
     )
@@ -137,7 +138,7 @@ def test_unknown_option(capsys, write_config):
     """Test that a misspelt option is reported rather than silently ignored."""
     err = parse_error(capsys, ["--config", write_config("[context]\nalow = a.*\n")])
     assert "Unknown option 'alow' in section [context]" in err
-    assert "Valid options: allow, timeout" in err
+    assert "Valid options: allow, allow_during_execution, timeout" in err
 
 
 def test_invalid_int(capsys, write_config):
@@ -152,6 +153,39 @@ def test_invalid_choice(capsys, write_config):
     err = parse_error(capsys, ["--config", write_config("[server]\ntransport = sse\n")])
     assert "Invalid value 'sse' for server.transport" in err
     assert "stdio, streamable-http" in err
+
+
+def test_allow_during_execution_defaults_to_false():
+    """Test that context method calls during execution are refused by default."""
+    assert parse_config([]).allow_context_during_execution is False
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("true", True), ("On", True), ("1", True), ("false", False), ("NO", False), ("0", False),
+])
+def test_allow_during_execution_in_file(write_config, value, expected):
+    """Test boolean values of allow_during_execution in the config file."""
+    path = write_config(f"[context]\nallow_during_execution = {value}\n")
+    assert parse_config(["--config", path]).allow_context_during_execution is expected
+
+
+@pytest.mark.parametrize("file_value, flag, expected", [
+    ("false", "--allow-context-during-execution", True),
+    ("true", "--no-allow-context-during-execution", False),
+])
+def test_allow_during_execution_command_line_overrides_file(write_config, file_value, flag,
+                                                            expected):
+    """Test that the command-line flags override allow_during_execution in either direction."""
+    path = write_config(f"[context]\nallow_during_execution = {file_value}\n")
+    assert parse_config(["--config", path, flag]).allow_context_during_execution is expected
+
+
+def test_invalid_boolean(capsys, write_config):
+    """Test that an invalid boolean value is reported."""
+    path = write_config("[context]\nallow_during_execution = maybe\n")
+    err = parse_error(capsys, ["--config", path])
+    assert "Invalid value 'maybe' for context.allow_during_execution" in err
+    assert "expected boolean" in err
 
 
 def test_log_limits_from_command_line():
