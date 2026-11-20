@@ -19,6 +19,7 @@ port = 9000
 log_level = INFO
 max_log_lines = 50
 log_buffer_size = 500
+max_list_items = 25
 
 [context]
 timeout = 12.5
@@ -77,7 +78,7 @@ def test_file_options(write_config):
     assert config == McpServerConfig(
         address="192.168.0.10", ctrl_port=15555, log_port=16666,
         transport="streamable-http", host="0.0.0.0", port=9000, log_level="INFO",
-        max_log_lines=50, log_buffer_size=500,
+        max_log_lines=50, log_buffer_size=500, max_list_items=25,
         context_timeout=12.5, allow_context_during_execution=True,
         allow_context_methods=["test_device.read_*", "test_device.write_reg"],
         config_file=path, allow_context_methods_source=f"config file {path}",
@@ -190,8 +191,10 @@ def test_invalid_boolean(capsys, write_config):
 
 def test_log_limits_from_command_line():
     """Test that log limits can be set on the command line."""
-    config = parse_config(["--max-log-lines", "10", "--log-buffer-size", "100"])
-    assert (config.max_log_lines, config.log_buffer_size) == (10, 100)
+    config = parse_config(
+        ["--max-log-lines", "10", "--log-buffer-size", "100", "--max-list-items", "5"]
+    )
+    assert (config.max_log_lines, config.log_buffer_size, config.max_list_items) == (10, 100, 5)
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "many"])

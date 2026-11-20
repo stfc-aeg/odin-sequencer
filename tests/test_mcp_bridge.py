@@ -105,6 +105,59 @@ def test_list_contexts_filtered_by_allowlist(make_bridge):
     assert contexts["test_device"]["type"] == "Device"
 
 
+def test_context_listing(make_bridge):
+    """Test listing allowed context methods with their signatures and summaries."""
+    listing = make_bridge(allowed_context_methods=["test_device.*"]).context_listing()
+    assert listing["total"] == listing["matched"] == 3
+    assert listing["contexts"] == {"test_device": {
+        "type": "Device", "summary": "",
+        "methods": {name: {"signature": "()", "summary": ""}
+                    for name in ("get_array", "read_reg", "write_reg")},
+    }}
+
+
+def test_context_listing_disabled(make_bridge):
+    """Test that the context listing says context method calls are disabled."""
+    listing = make_bridge().context_listing()
+    assert listing["contexts"] == {}
+    assert "disabled" in listing["message"]
+
+
+def test_context_listing_filtered_and_overview(make_bridge):
+    """Test narrowing the context listing, and the overview when too many methods match."""
+    bridge = make_bridge(allowed_context_methods=["*"], max_list_items=2)
+
+    overview = bridge.context_listing()
+    assert overview["contexts"]["test_device"]["method_count"] == 3
+    assert overview["contexts"]["psu"]["method_count"] == 1
+    assert "Call list_contexts with a context and/or pattern" in overview["message"]
+
+    filtered = bridge.context_listing(pattern="*_REG")
+    assert list(filtered["contexts"]["test_device"]["methods"]) == ["read_reg", "write_reg"]
+
+    truncated = bridge.context_listing(context="test_device")
+    assert list(truncated["contexts"]["test_device"]["methods"]) == ["get_array", "read_reg"]
+    assert truncated["omitted"] == 1
+
+
+def test_describe_context_method(make_bridge):
+    """Test describing an allowed context method."""
+    bridge = make_bridge(allowed_context_methods=["test_device.read_*"])
+    assert bridge.describe_context_method("test_device", "read_reg") == {
+        "context": "test_device", "method": "read_reg", "signature": "()", "doc": "",
+        "params": {},
+    }
+    with pytest.raises(BridgeError, match="not allowed"):
+        bridge.describe_context_method("test_device", "write_reg")
+
+
+def test_describe_unknown_context_method(make_bridge):
+    """Test describing an allowed but non-existent context method."""
+    bridge = make_bridge(allowed_context_methods=["test_device.*"])
+    with pytest.raises(BridgeError, match="Unknown context method 'test_device.nope'"):
+        bridge.describe_context_method("test_device", "nope")
+
+
 def test_call_context_method_disabled(make_bridge):
     """Test that context method calls are rejected if no allowlist is configured."""
     with pytest.raises(BridgeError, match="disabled"):
@@ -167,9 +220,97 @@ def test_call_context_method_allowed_while_executing(make_bridge, sequencer):
 
 
 def test_start_unknown_sequence(make_bridge):
-    """Test that starting an unknown sequence reports the available sequences."""
-    with pytest.raises(BridgeError, match="Unknown sequence 'nope'.*add, fail"):
+    """Test that starting an unknown sequence suggests listing sequences, not naming them all."""
+    with pytest.raises(BridgeError, match="Unknown sequence 'nope'. Use list_sequences") as error:
         make_bridge().start_sequence("nope")
+    assert "add" not in str(error.value)
+
+
+def test_unknown_sequence_suggests_close_matches(make_bridge):
+    """Test that an unknown sequence name suggests similarly named sequences."""
+    with pytest.raises(BridgeError, match="Did you mean: add\\?"):
+        make_bridge().start_sequence("ad")
+    with pytest.raises(BridgeError, match="Did you mean: add\\?"):
+        make_bridge().describe_sequence("ad")
+
+
+@pytest.fixture
+def many_sequences(sequencer):
+    """Add 5 sequences in module 'power' and 3 in 'motion', alongside the 2 in 'test_module'."""
+    for i in range(5):
+        sequencer.add_sequence(
+            f"set_voltage_{i}", add, module="power", doc=f"Set voltage {i}.\n\nMore detail."
+        )
+    for i in range(3):
+        sequencer.add_sequence(f"move_{i}", add, module="motion", doc=f"Move axis {i}.")
+    return sequencer
+
+
+def test_sequence_listing(make_bridge):
+    """Test listing sequences with the summary line of each docstring."""
+    assert make_bridge().sequence_listing() == {
+        "total": 2, "matched": 2,
+        "sequences": {"test_module": {"add": "Add two numbers.", "fail": ""}},
+    }
+
+
+def test_sequence_listing_overview_when_too_many(make_bridge, many_sequences):
+    """Test that the number in each module is shown when too many sequences match."""
+    listing = make_bridge(max_list_items=6).sequence_listing()
+    assert listing["total"] == listing["matched"] == 10
+    assert listing["modules"] == {"motion": 3, "power": 5, "test_module": 2}
+    assert "sequences" not in listing
+    assert "Call list_sequences with a module and/or pattern" in listing["message"]
+
+
+@pytest.mark.parametrize("module, pattern, expected", [
+    ("motion", None, {"motion": {"move_0": "Move axis 0.", "move_1": "Move axis 1.",
+                                 "move_2": "Move axis 2."}}),
+    (None, "*VOLTAGE_[01]", {"power": {"set_voltage_0": "Set voltage 0.",
+                                       "set_voltage_1": "Set voltage 1."}}),
+    ("power", "*_4", {"power": {"set_voltage_4": "Set voltage 4."}}),
+])
+def test_sequence_listing_filtered(make_bridge, many_sequences, module, pattern, expected):
+    """Test narrowing the sequence listing by module and/or case-insensitive name pattern."""
+    listing = make_bridge(max_list_items=6).sequence_listing(module, pattern)
+    assert listing["sequences"] == expected
+    assert listing["matched"] == sum(len(seqs) for seqs in expected.values())
+    assert listing["total"] == 10
+
+
+def test_sequence_listing_truncated_in_one_module(make_bridge, many_sequences):
+    """Test that a single module with too many matches lists the first sequences by name."""
+    listing = make_bridge(max_list_items=3).sequence_listing(module="power")
+    assert list(listing["sequences"]["power"]) == ["set_voltage_0", "set_voltage_1",
+                                                   "set_voltage_2"]
+    assert listing["omitted"] == 2
+    assert "Call list_sequences with a pattern" in listing["message"]
+
+
+def test_sequence_listing_no_matches(make_bridge):
+    """Test that a listing with no matches says so."""
+    listing = make_bridge().sequence_listing(module="nope")
+    assert listing["sequences"] == {}
+    assert listing["matched"] == 0
+    assert "No sequences match" in listing["message"]
+
+
+def test_describe_sequence(make_bridge):
+    """Test describing a sequence with its full docstring and parameters."""
+    assert make_bridge().describe_sequence("add") == {
+        "name": "add", "module": "test_module", "doc": "Add two numbers.",
+        "params": {"a": INT_PARAM, "b": INT_PARAM},
+    }
+
+
+def test_listing_and_describe_use_cached_sequence_info(make_bridge, sequencer):
+    """Test that listing and describing sequences use the version-keyed cache."""
+    bridge = make_bridge()
+    bridge.sequence_listing()
+    bridge.describe_sequence("add")
+    bridge.start_sequence("add")
+    run_to_completion(bridge)
+    assert sequencer.request_counts["get_sequences"] == 1
 
 
 def test_start_with_unknown_parameter(make_bridge):

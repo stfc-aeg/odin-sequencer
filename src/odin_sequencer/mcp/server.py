@@ -32,10 +32,14 @@ perform operations on a scientific instrument or control system. Context objects
 on the system (often hardware) that can be called directly, if allowed by the server.
 
 Recommended workflow:
-1. Call list_sequences to discover sequences, their docstrings and parameters. Always read a \
-sequence's docstring before running it.
-2. Call list_contexts to discover context objects and the methods you are allowed to call.
-3. Run a sequence with execute_sequence. Short sequences return their result directly. If a \
+1. Call list_sequences to find sequences, with the summary line of each docstring. If there are \
+too many to list, it shows the number in each module instead: call it again with a module and/or \
+a name pattern to narrow the listing.
+2. Always call describe_sequence to read a sequence's full docstring and parameters before \
+running it.
+3. Call list_contexts to find context objects and the methods you are allowed to call, and \
+describe_context_method to read a method's docstring and parameters before calling it.
+4. Run a sequence with execute_sequence. Short sequences return their result directly. If a \
 sequence is still running when the wait time expires, the state is "running": call \
 get_execution_status to keep waiting, or abort_sequence to stop it. A sequence stopped by \
 abort_sequence ends in the state "aborted", with any partial "result" it returned.
@@ -137,29 +141,65 @@ def build_server(  # noqa: C901
     server = MCPServer(name="odin-sequencer", instructions=INSTRUCTIONS)
 
     @server.tool(annotations=READ_ONLY)
-    async def list_sequences() -> dict[str, Any]:
-        """List the sequences loaded into the sequencer.
+    async def list_sequences(
+        module: Optional[str] = None, pattern: Optional[str] = None
+    ) -> dict[str, Any]:
+        """List the sequences loaded into the sequencer, with the summary line of each docstring.
 
-        Returns a dictionary keyed by module name, then sequence name. Each sequence has a "doc"
-        docstring and "params" describing each parameter's kind, whether it is required, its
-        type and its default value.
+        Returns the "total" number of sequences loaded, the number "matched" and "sequences",
+        keyed by module name, then sequence name, with each sequence's summary. If too many
+        sequences match to list at once, "modules" gives the number matching in each module
+        instead, and "message" explains how to narrow the listing. Use describe_sequence to get
+        a sequence's full docstring and parameters.
+
+        :param module: only list sequences in this module
+        :param pattern: only list sequences whose names match this case-insensitive glob
+                        pattern, e.g. "*voltage*"
         """
-        return await _call(bridge.list_sequences)
+        return await _call(bridge.sequence_listing, module, pattern)
 
     @server.tool(annotations=READ_ONLY)
-    async def list_contexts() -> dict[str, Any]:
+    async def describe_sequence(name: str) -> dict[str, Any]:
+        """Describe a sequence: its full docstring and parameters.
+
+        Always read a sequence's docstring before running it. Returns the sequence "name", its
+        "module", its "doc" docstring and "params" describing each parameter's kind, whether it
+        is required, its type and its default value.
+
+        :param name: name of the sequence
+        """
+        return await _call(bridge.describe_sequence, name)
+
+    @server.tool(annotations=READ_ONLY)
+    async def list_contexts(
+        context: Optional[str] = None, pattern: Optional[str] = None
+    ) -> dict[str, Any]:
         """List the sequencer context objects and the methods you are allowed to call on them.
 
-        Returns {"contexts": {...}} keyed by context name, each with a "type", "doc" and
-        "methods". Each method has a "signature", "doc" and "params" in the same form as for
-        list_sequences. Only methods allowed by the server configuration are included.
+        Returns the "total" number of allowed methods, the number "matched" and "contexts",
+        keyed by context name, each with its "type", docstring "summary" and "methods", giving
+        each method's "signature" and docstring "summary". If too many methods match to list at
+        once, each context has a "method_count" instead, and "message" explains how to narrow
+        the listing. Only methods allowed by the server configuration are included. Use
+        describe_context_method to get a method's full docstring and parameters.
+
+        :param context: only list methods of this context
+        :param pattern: only list methods whose names match this case-insensitive glob pattern,
+                        e.g. "read_*"
         """
-        if not bridge.allowed_context_methods:
-            return {
-                "contexts": {},
-                "message": "Context method calls are disabled on this server",
-            }
-        return {"contexts": await _call(bridge.list_contexts)}
+        return await _call(bridge.context_listing, context, pattern)
+
+    @server.tool(annotations=READ_ONLY)
+    async def describe_context_method(context: str, method: str) -> dict[str, Any]:
+        """Describe an allowed context method: its signature, full docstring and parameters.
+
+        Read a method's docstring before calling it. Returns the "context", "method",
+        "signature", "doc" docstring and "params", in the same form as for describe_sequence.
+
+        :param context: name of the context object
+        :param method: name of the method
+        """
+        return await _call(bridge.describe_context_method, context, method)
 
     @server.tool(annotations=DESTRUCTIVE)
     async def execute_sequence(
@@ -167,7 +207,7 @@ def build_server(  # noqa: C901
     ) -> dict[str, Any]:
         """Execute a sequence, waiting up to wait_s seconds for it to complete.
 
-        Read the sequence's docstring with list_sequences first. Parameters are passed by name
+        Read the sequence's docstring with describe_sequence first. Parameters are passed by name
         in params; omitted parameters take their default values.
 
         Returns a status snapshot with a "state" of "completed" (with "result"), "aborted" (an
@@ -219,10 +259,10 @@ def build_server(  # noqa: C901
         """Call a method on a sequencer context object.
 
         Context methods may act directly on the system (e.g. hardware), so read the method's
-        docstring with list_contexts first. Pass parameters whose kind is "positional_only" or
-        "var_positional" in args, in order, and all others by name in kwargs. Calls are
-        refused while a sequence is executing, unless the server allows them: sequences access
-        the hardware they need themselves while running.
+        docstring with describe_context_method first. Pass parameters whose kind is
+        "positional_only" or "var_positional" in args, in order, and all others by name in
+        kwargs. Calls are refused while a sequence is executing, unless the server allows them:
+        sequences access the hardware they need themselves while running.
 
         Returns {"result": ...} with the method's return value, converted to JSON. Numpy arrays
         are returned with their "dtype", "shape" and "data", or summarised if they are large.
@@ -239,10 +279,11 @@ def build_server(  # noqa: C901
     async def reload_sequences() -> dict[str, Any]:
         """Reload the sequence modules in the sequencer, picking up any changes to them.
 
-        Returns whether the reload succeeded and the updated list of sequences.
+        Returns whether the reload succeeded ("reloaded") and the updated listing of sequences,
+        in the same form as list_sequences.
         """
         reloaded = await _call(bridge.reload_sequences)
-        return {"reloaded": reloaded, "sequences": await _call(bridge.list_sequences)}
+        return {"reloaded": reloaded, **await _call(bridge.sequence_listing)}
 
     @server.tool(annotations=READ_ONLY)
     def get_recent_logs(count: int = 50) -> dict[str, Any]:
@@ -259,25 +300,26 @@ def build_server(  # noqa: C901
 
     @server.resource(
         "sequencer://sequences", name="sequences", mime_type="application/json",
-        description="Sequences loaded into the sequencer, in the same form as list_sequences",
+        description="Listing of the sequences loaded into the sequencer, in the same form as "
+                    "list_sequences",
     )
     def sequences_resource() -> str:
-        """Return the sequences loaded into the sequencer.
+        """Return the listing of the sequences loaded into the sequencer.
 
-        :return: JSON-encoded sequence information
+        :return: JSON-encoded sequence listing
         """
-        return json.dumps(bridge.list_sequences())
+        return json.dumps(bridge.sequence_listing())
 
     @server.resource(
         "sequencer://contexts", name="contexts", mime_type="application/json",
-        description="Allowed context methods, in the same form as list_contexts",
+        description="Listing of the allowed context methods, in the same form as list_contexts",
     )
     def contexts_resource() -> str:
-        """Return the allowed context methods.
+        """Return the listing of the allowed context methods.
 
-        :return: JSON-encoded context information
+        :return: JSON-encoded context method listing
         """
-        return json.dumps(bridge.list_contexts())
+        return json.dumps(bridge.context_listing())
 
     return server
 
@@ -312,6 +354,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         context_timeout=config.context_timeout,
         allow_context_during_execution=config.allow_context_during_execution,
         max_log_lines=config.max_log_lines,
+        max_list_items=config.max_list_items,
         log_buffer_size=config.log_buffer_size,
     )
     server = build_server(bridge)

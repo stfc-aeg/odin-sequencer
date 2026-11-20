@@ -61,6 +61,7 @@ annotated example is provided in ``config/mcp_server.cfg``::
     log_level = WARNING    ; diagnostics are written to stderr
     max_log_lines = 200    ; new log lines returned in each execution status
     log_buffer_size = 2000 ; recent log lines retained, available via get_recent_logs
+    max_list_items = 100   ; sequences or context methods listed at once
 
     [context]
     timeout = 60           ; timeout for context method calls, in seconds
@@ -68,6 +69,18 @@ annotated example is provided in ``config/mcp_server.cfg``::
         test_device.read_reg
         test_device.write_reg
     allow_during_execution = false
+
+Discovering sequences and context methods
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Real deployments may load many sequences, so the agent discovers them in two steps, to avoid
+filling its context with the details of every sequence. ``list_sequences`` lists sequence names
+with the summary (first) line of each docstring, and ``describe_sequence`` returns a sequence's
+full docstring and parameters. If more sequences match than ``max_list_items``, the listing shows
+only the number of sequences in each module, and the agent narrows it by module or a name pattern.
+Context methods are discovered in the same way, with ``list_contexts`` and
+``describe_context_method``. The first line of each docstring should therefore summarise what the
+sequence or method does.
 
 Context method allowlist
 ~~~~~~~~~~~~~~~~~~~~~~~~

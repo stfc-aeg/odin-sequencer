@@ -84,7 +84,10 @@ async def test_tools_and_annotations(make_client):
     async with make_client() as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
-    read_only = {"list_sequences", "list_contexts", "get_execution_status", "get_recent_logs"}
+    read_only = {
+        "list_sequences", "describe_sequence", "list_contexts", "describe_context_method",
+        "get_execution_status", "get_recent_logs",
+    }
     destructive = {"execute_sequence", "abort_sequence", "call_context_method", "reload_sequences"}
     assert set(tools) == read_only | destructive
     for name in read_only:
@@ -94,13 +97,35 @@ async def test_tools_and_annotations(make_client):
     assert "ctx" not in tools["execute_sequence"].input_schema["properties"]
 
 
-async def test_list_sequences(make_client, sequencer):
-    """Test that list_sequences returns the sequencer's sequences."""
+SEQUENCE_LISTING = {
+    "total": 3, "matched": 3,
+    "sequences": {"test_module": {"add": "Add two numbers.", "fail": "", "slow": ""}},
+}
+
+
+async def test_list_sequences(make_client):
+    """Test that list_sequences returns the sequence listing, and can be filtered."""
     async with make_client() as client:
         result = await client.call_tool("list_sequences")
+        filtered = await client.call_tool("list_sequences", {"pattern": "a*"})
 
     assert not result.is_error
-    assert result.structured_content == sequencer.get_sequences()
+    assert result.structured_content == SEQUENCE_LISTING
+    assert filtered.structured_content["sequences"] == {"test_module": {"add": "Add two numbers."}}
+
+
+async def test_describe_sequence(make_client):
+    """Test that describe_sequence returns a sequence's docstring and parameters."""
+    async with make_client() as client:
+        result = await client.call_tool("describe_sequence", {"name": "add"})
+        unknown = await client.call_tool("describe_sequence", {"name": "nope"})
+
+    assert result.structured_content == {
+        "name": "add", "module": "test_module", "doc": "Add two numbers.",
+        "params": {"a": INT_PARAM, "b": INT_PARAM},
+    }
+    assert unknown.is_error
+    assert "Unknown sequence 'nope'" in unknown.content[0].text
 
 
 async def test_list_contexts_disabled(make_client):
@@ -122,6 +147,19 @@ async def test_call_context_method(make_client):
 
     assert list(contexts.structured_content["contexts"]) == ["test_device"]
     assert result.structured_content == {"result": 123}
+
+
+async def test_describe_context_method(make_client):
+    """Test that describe_context_method returns an allowed method's details."""
+    async with make_client(allowed=["test_device.*"]) as client:
+        result = await client.call_tool(
+            "describe_context_method", {"context": "test_device", "method": "read_reg"}
+        )
+
+    assert result.structured_content == {
+        "context": "test_device", "method": "read_reg", "signature": "()", "doc": "",
+        "params": {},
+    }
 
 
 async def test_execute_sequence_completes(make_client):
@@ -207,7 +245,7 @@ async def test_reload_sequences(make_client, sequencer):
     async with make_client() as client:
         result = await client.call_tool("reload_sequences")
 
-    assert result.structured_content == {"reloaded": True, "sequences": sequencer.get_sequences()}
+    assert result.structured_content == {"reloaded": True, **SEQUENCE_LISTING}
 
 
 async def test_sequences_resource(make_client, sequencer):
@@ -215,7 +253,7 @@ async def test_sequences_resource(make_client, sequencer):
     async with make_client() as client:
         result = await client.read_resource("sequencer://sequences")
 
-    assert json.loads(result.contents[0].text) == sequencer.get_sequences()
+    assert json.loads(result.contents[0].text) == SEQUENCE_LISTING
 
 
 async def test_get_recent_logs(make_client):

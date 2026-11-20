@@ -12,6 +12,7 @@ Tim Nicholls, STFC Detector Systems Software Group.
 """
 
 import collections
+import difflib
 import fnmatch
 import logging
 import threading
@@ -58,6 +59,28 @@ class BridgeSequencerError(BridgeError):
     """
 
     pass
+
+
+def _summary(doc: Optional[str]) -> str:
+    """Return the summary line of a docstring, i.e. its first non-blank line.
+
+    :param doc: the docstring, which may be empty or None
+    :return: the summary line, or an empty string if there is none
+    """
+    for line in (doc or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _matches(name: str, pattern: Optional[str]) -> bool:
+    """Check whether a name matches an optional case-insensitive glob pattern.
+
+    :param name: the name to check
+    :param pattern: glob pattern, e.g. "*voltage*", or None to match any name
+    :return: True if the name matches, or no pattern is given
+    """
+    return pattern is None or fnmatch.fnmatch(name.lower(), pattern.lower())
 
 
 def _drain_log_socket(client: Any) -> None:
@@ -220,6 +243,7 @@ class SequencerBridge:
         log_buffer_size: int = 2000,
         max_log_lines: int = 200,
         max_array_elements: int = 1000,
+        max_list_items: int = 100,
         lost_grace: float = 5.0,
         unreachable_grace: float = 30.0,
         client_factory: Callable[..., Any] = OdinSequencerClient,
@@ -240,6 +264,9 @@ class SequencerBridge:
         :param log_buffer_size: maximum number of captured log lines retained
         :param max_log_lines: maximum number of log lines returned in a single status snapshot
         :param max_array_elements: arrays larger than this are summarised rather than returned
+        :param max_list_items: maximum number of sequences or context methods listed at once;
+                               larger listings are replaced by an overview of the number in each
+                               module or context
         :param lost_grace: seconds the server must report no execution, while the bridge is still
                            waiting for a result, before the execution is considered lost
         :param unreachable_grace: seconds the sequencer must be unreachable, while the bridge is
@@ -254,6 +281,7 @@ class SequencerBridge:
         self.allow_context_during_execution = allow_context_during_execution
         self.max_log_lines = max_log_lines
         self.max_array_elements = max_array_elements
+        self.max_list_items = max_list_items
         self.lost_grace = lost_grace
         self.unreachable_grace = unreachable_grace
 
@@ -422,6 +450,213 @@ class SequencerBridge:
                 allowed[name] = dict(info, methods=methods)
         return allowed
 
+    def _current_sequences(self) -> Dict[str, Any]:
+        """Return the current sequence information, using the cache if it is up to date.
+
+        The sequencer status is requested to obtain the sequences version, so this normally
+        costs only a small status request rather than fetching all sequence information.
+
+        :return: dictionary of sequence information keyed by module name, then sequence name
+        :raises BridgeError: if a request to the sequencer fails
+        """
+        with self._state_lock:
+            status = self.get_status()
+            return self._cached_sequences(status.get("sequences_version"))
+
+    def sequence_listing(
+        self, module: Optional[str] = None, pattern: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Return a compact listing of the sequences, with the summary line of each docstring.
+
+        If more sequences match than max_list_items, the sequences are not listed: if they are
+        in more than one module, the number matching in each module is returned instead, so that
+        the listing can be narrowed; if they are all in one module, only the first max_list_items
+        are listed, in name order.
+
+        :param module: only list sequences in this module, if given
+        :param pattern: only list sequences whose names match this case-insensitive glob pattern
+        :return: dictionary with the "total" number of sequences loaded, the number "matched",
+                 and either "sequences" (module name to sequence name to summary) or "modules"
+                 (module name to number of matching sequences), with a "message" if the listing
+                 is incomplete or empty and the number of sequences "omitted" if truncated
+        :raises BridgeError: if a request to the sequencer fails
+        """
+        sequences = self._current_sequences()
+        total = sum(len(module_sequences) for module_sequences in sequences.values())
+
+        matched: Dict[str, Dict[str, str]] = {}
+        for module_name in sorted(sequences):
+            if module is not None and module_name != module:
+                continue
+            module_sequences = sequences[module_name]
+            names = sorted(name for name in module_sequences if _matches(name, pattern))
+            if names:
+                matched[module_name] = {
+                    name: _summary(module_sequences[name].get("doc")) for name in names
+                }
+
+        count = sum(len(module_sequences) for module_sequences in matched.values())
+        listing: Dict[str, Any] = {"total": total, "matched": count}
+        limit = self.max_list_items
+
+        if count == 0:
+            listing["sequences"] = {}
+            listing["message"] = "No sequences match the given module or pattern"
+        elif count <= limit:
+            listing["sequences"] = matched
+        elif len(matched) > 1:
+            listing["modules"] = {name: len(seqs) for name, seqs in matched.items()}
+            listing["message"] = (
+                f"{count} sequences match, more than the {limit} that can be listed at once, so "
+                "only the number in each module is shown. Call list_sequences with a module "
+                "and/or pattern to list them."
+            )
+        else:
+            module_name, module_sequences = next(iter(matched.items()))
+            listing["sequences"] = {module_name: dict(list(module_sequences.items())[:limit])}
+            listing["omitted"] = count - limit
+            listing["message"] = (
+                f"Only the first {limit} of {count} matching sequences in module "
+                f"'{module_name}' are listed. Call list_sequences with a pattern (e.g. "
+                "'*voltage*') to narrow the listing."
+            )
+        return listing
+
+    def describe_sequence(self, name: str) -> Dict[str, Any]:
+        """Return full information about a sequence.
+
+        :param name: name of the sequence
+        :return: dictionary with the sequence "name", its "module", its "doc" docstring and its
+                 "params", describing each parameter's kind, whether it is required, its type
+                 and its default value
+        :raises BridgeError: if the sequence does not exist or a request to the sequencer fails
+        """
+        sequences = self._current_sequences()
+        for module_name, module_sequences in sequences.items():
+            if name in module_sequences:
+                info = module_sequences[name]
+                return {
+                    "name": name, "module": module_name, "doc": info.get("doc", ""),
+                    "params": info.get("params", {}),
+                }
+        raise self._unknown_sequence_error(name, sequences)
+
+    @staticmethod
+    def _unknown_sequence_error(name: str, sequences: Dict[str, Any]) -> BridgeError:
+        """Create an error for an unknown sequence, suggesting similarly named sequences.
+
+        :param name: the unknown sequence name
+        :param sequences: sequence information keyed by module name, then sequence name
+        :return: the error to raise
+        """
+        names = sorted(seq for module_sequences in sequences.values() for seq in module_sequences)
+        message = f"Unknown sequence '{name}'."
+        if not names:
+            return BridgeError(f"{message} No sequences are loaded.")
+        close = difflib.get_close_matches(name, names, n=5)
+        if close:
+            message += f" Did you mean: {', '.join(close)}?"
+        return BridgeError(f"{message} Use list_sequences to find sequences.")
+
+    def context_listing(
+        self, context: Optional[str] = None, pattern: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Return a compact listing of the allowed context methods.
+
+        Each context is listed with its type and docstring summary, and each allowed method with
+        its signature and docstring summary. If more methods match than max_list_items, the
+        methods are not listed: if they are in more than one context, the number matching in
+        each context is returned instead; if they are all in one context, only the first
+        max_list_items are listed, in name order.
+
+        :param context: only list methods of this context, if given
+        :param pattern: only list methods whose names match this case-insensitive glob pattern
+        :return: dictionary with the "total" number of allowed methods, the number "matched",
+                 and "contexts", mapping context name to its "type", "summary" and either its
+                 "methods" (method name to "signature" and "summary") or "method_count", with a
+                 "message" if the listing is incomplete or empty, or context calls are disabled
+        :raises BridgeError: if a request to the sequencer fails
+        """
+        if not self.allowed_context_methods:
+            return {
+                "total": 0, "matched": 0, "contexts": {},
+                "message": "Context method calls are disabled on this server",
+            }
+
+        contexts = self.list_contexts()
+        total = sum(len(info.get("methods", {})) for info in contexts.values())
+
+        matched: Dict[str, Tuple[Dict[str, Any], Dict[str, Dict[str, str]]]] = {}
+        for context_name in sorted(contexts):
+            if context is not None and context_name != context:
+                continue
+            info = contexts[context_name]
+            methods = {
+                method: {
+                    "signature": method_info.get("signature", ""),
+                    "summary": _summary(method_info.get("doc")),
+                }
+                for method, method_info in sorted(info.get("methods", {}).items())
+                if _matches(method, pattern)
+            }
+            if methods:
+                context_entry = {"type": info.get("type", ""), "summary": _summary(info.get("doc"))}
+                matched[context_name] = (context_entry, methods)
+
+        count = sum(len(methods) for _, methods in matched.values())
+        listing: Dict[str, Any] = {"total": total, "matched": count}
+        limit = self.max_list_items
+
+        if count == 0:
+            listing["contexts"] = {}
+            listing["message"] = "No allowed context methods match the given context or pattern"
+        elif count <= limit:
+            listing["contexts"] = {
+                name: dict(entry, methods=methods) for name, (entry, methods) in matched.items()
+            }
+        elif len(matched) > 1:
+            listing["contexts"] = {
+                name: dict(entry, method_count=len(methods))
+                for name, (entry, methods) in matched.items()
+            }
+            listing["message"] = (
+                f"{count} context methods match, more than the {limit} that can be listed at "
+                "once, so only the number in each context is shown. Call list_contexts with a "
+                "context and/or pattern to list them."
+            )
+        else:
+            name, (entry, methods) = next(iter(matched.items()))
+            listing["contexts"] = {name: dict(entry, methods=dict(list(methods.items())[:limit]))}
+            listing["omitted"] = count - limit
+            listing["message"] = (
+                f"Only the first {limit} of {count} matching methods of context '{name}' are "
+                "listed. Call list_contexts with a pattern (e.g. 'read_*') to narrow the listing."
+            )
+        return listing
+
+    def describe_context_method(self, context: str, method: str) -> Dict[str, Any]:
+        """Return full information about an allowed context method.
+
+        :param context: name of the context
+        :param method: name of the method
+        :return: dictionary with the "context", "method", "signature", "doc" docstring and
+                 "params", in the same form as for describe_sequence
+        :raises BridgeError: if context method calls are disabled, the method is not allowed or
+                             does not exist, or a request to the sequencer fails
+        """
+        self._check_context_method_allowed(context, method)
+        method_info = self.list_contexts().get(context, {}).get("methods", {}).get(method)
+        if method_info is None:
+            raise BridgeError(
+                f"Unknown context method '{context}.{method}'. Use list_contexts to see the "
+                "methods that can be called."
+            )
+        return {
+            "context": context, "method": method,
+            "signature": method_info.get("signature", ""), "doc": method_info.get("doc", ""),
+            "params": method_info.get("params", {}),
+        }
+
     def get_status(self) -> Dict[str, Any]:
         """Return the execution status reported by the sequencer.
 
@@ -435,8 +670,8 @@ class SequencerBridge:
     # Sequence execution
     # ----------------------------------------------------------------------------------------
 
-    def _sequences_for_validation(self, version: Optional[int]) -> Dict[str, Any]:
-        """Return sequence information for validating executions, fetching it only if needed.
+    def _cached_sequences(self, version: Optional[int]) -> Dict[str, Any]:
+        """Return sequence information, fetching it only if the cached copy may be out of date.
 
         The information is cached with the sequences version reported by the sequencer, and
         fetched again only when the version changes, i.e. when the loaded sequences may have
@@ -474,16 +709,13 @@ class SequencerBridge:
         :raises BridgeError: if the sequence does not exist, a parameter is not accepted by it,
                              or the sequencer cannot be contacted
         """
-        sequences = self._sequences_for_validation(version)
+        sequences = self._cached_sequences(version)
         for module_sequences in sequences.values():
             if name in module_sequences:
                 seq_params = module_sequences[name].get("params", {})
                 break
         else:
-            available = sorted(seq for module in sequences.values() for seq in module)
-            raise BridgeError(
-                f"Unknown sequence '{name}'. Available sequences: {', '.join(available) or 'none'}"
-            )
+            raise self._unknown_sequence_error(name, sequences)
 
         accepts_any = any(p.get("kind") == "var_keyword" for p in seq_params.values())
         unknown = sorted(set(params) - set(seq_params))
@@ -781,24 +1013,12 @@ class SequencerBridge:
     # Context method calls
     # ----------------------------------------------------------------------------------------
 
-    def call_context_method(
-        self, context: str, method: str, args: Optional[List[Any]] = None,
-        kwargs: Optional[Dict[str, Any]] = None
-    ) -> Any:
-        """Call a method on a sequencer context object.
+    def _check_context_method_allowed(self, context: str, method: str) -> None:
+        """Check that context method calls are enabled and the method matches the allowlist.
 
         :param context: name of the context
-        :param method: name of the method to call
-        :param args: positional arguments for the method
-        :param kwargs: keyword arguments for the method
-        Unless allow_context_during_execution is set, the call is refused if a sequence is
-        executing, whether started by this server or another client. The sequencer status is
-        checked immediately before the call, so this protects against calls made while a sequence
-        is known to be running, not against a sequence started at the same moment.
-
-        :return: the JSON-serialisable result of the method call
-        :raises BridgeError: if the method is not allowed, a sequence is executing, or the call
-                             fails
+        :param method: name of the method
+        :raises BridgeError: if context method calls are disabled or the method is not allowed
         """
         if not self.allowed_context_methods:
             raise BridgeError(
@@ -810,6 +1030,27 @@ class SequencerBridge:
                 f"Calling '{context}.{method}' is not allowed. Use list_contexts to see the "
                 "methods that can be called."
             )
+
+    def call_context_method(
+        self, context: str, method: str, args: Optional[List[Any]] = None,
+        kwargs: Optional[Dict[str, Any]] = None
+    ) -> Any:
+        """Call a method on a sequencer context object.
+
+        Unless allow_context_during_execution is set, the call is refused if a sequence is
+        executing, whether started by this server or another client. The sequencer status is
+        checked immediately before the call, so this protects against calls made while a sequence
+        is known to be running, not against a sequence started at the same moment.
+
+        :param context: name of the context
+        :param method: name of the method to call
+        :param args: positional arguments for the method
+        :param kwargs: keyword arguments for the method
+        :return: the JSON-serialisable result of the method call
+        :raises BridgeError: if the method is not allowed, a sequence is executing, or the call
+                             fails
+        """
+        self._check_context_method_allowed(context, method)
         if not self.allow_context_during_execution:
             status = self.get_status()
             if status.get("is_executing"):

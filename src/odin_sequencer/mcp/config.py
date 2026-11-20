@@ -16,6 +16,7 @@ the file, which takes priority over default values. An example file:
     log_level = WARNING
     max_log_lines = 200
     log_buffer_size = 2000
+    max_list_items = 100
 
     [context]
     timeout = 60
@@ -54,6 +55,7 @@ class McpServerConfig:
     log_level: str = "WARNING"
     max_log_lines: int = 200
     log_buffer_size: int = 2000
+    max_list_items: int = 100
     context_timeout: float = 60.0
     allow_context_during_execution: bool = False
     allow_context_methods: List[str] = field(default_factory=list)
@@ -132,6 +134,10 @@ OPTIONS = (
             "earlier lines can be retrieved with get_recent_logs", positive_int),
     _Option("log_buffer_size", "server", "log_buffer_size", "--log-buffer-size",
             "number of recent sequence log lines retained by the server", positive_int),
+    _Option("max_list_items", "server", "max_list_items", "--max-list-items",
+            "maximum number of sequences or context methods listed at once; larger listings show "
+            "the number in each module or context instead, so the agent can narrow them",
+            positive_int),
     _Option("context_timeout", "context", "timeout", "--context-timeout",
             "timeout in seconds for context method calls", float),
     _Option("allow_context_during_execution", "context", "allow_during_execution",
