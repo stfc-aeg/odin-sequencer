@@ -1,0 +1,46 @@
+"""app.py - entry point of the odin-sequencer MCP agent.
+
+The configuration is parsed before the agent's dependencies are imported, so that the command-line
+help and configuration errors are available without them, and missing dependencies are reported
+clearly.
+
+Tim Nicholls, STFC Detector Systems Software Group.
+"""
+
+import logging
+import sys
+from typing import Optional, Sequence
+
+from .config import parse_config
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    """Run the odin-sequencer MCP agent.
+
+    Configuration is parsed from the command line and an optional INI-style file given with
+    --config. See odin_sequencer.mcp.agent.config for details.
+
+    :param argv: command-line arguments, defaulting to sys.argv[1:]
+    """
+    config = parse_config(argv)
+    logging.basicConfig(stream=sys.stderr, level=config.log_level)
+
+    try:
+        from .chat import run
+    except ImportError as error:
+        sys.exit(
+            f"The odin-sequencer agent requires Python 3.11 or later and the agent extra, e.g. "
+            f"pip install 'odin-sequencer[agent,agent-vertex]': {error}"
+        )
+
+    try:
+        run(config)
+    except KeyboardInterrupt:
+        pass
+    except Exception as error:
+        logging.debug("Agent failed", exc_info=True)
+        sys.exit(f"[error] {type(error).__name__}: {error}")
+
+
+if __name__ == "__main__":
+    main()

@@ -154,3 +154,168 @@ discovery and status tools are left unprompted. Note that permission rules are e
 client, whereas the context method allowlist is enforced by the MCP server itself; use the
 allowlist to restrict which hardware operations are possible at all, and permission rules to
 require confirmation of those that are.
+
+
+MCP agent
+=========
+
+odin-sequencer also includes an interactive command-line chat agent, ``odin-sequencer-agent``,
+which operates an odin-sequencer instance through the MCP server. It is built with
+`LangChain <https://docs.langchain.com>`_, so it can use a chat model from any provider LangChain
+supports, including Claude or Gemini on Vertex AI, OpenAI or an OpenAI-compatible server, and
+local models served by Ollama.
+
+Installation
+------------
+
+The agent requires Python 3.11 or later. Install it with the ``agent`` extra, together with the
+extra for your model provider::
+
+    pip install "odin-sequencer[agent,agent-vertex]"    # Claude or Gemini on Vertex AI
+    pip install "odin-sequencer[agent,agent-openai]"    # OpenAI or an OpenAI-compatible server
+    pip install "odin-sequencer[agent,agent-ollama]"    # Ollama
+
+Other providers supported by LangChain's ``init_chat_model`` can be used by installing their
+``langchain-<provider>`` package.
+
+Running and configuring the agent
+---------------------------------
+
+As for the MCP server, options can be given on the command line and/or in an INI-style
+configuration file specified with ``--config``, and command-line options take priority. Run
+``odin-sequencer-agent --help`` for the full list of options. An annotated example is provided in
+``config/mcp_agent.cfg``::
+
+    [mcp]
+    url = http://127.0.0.1:8000/mcp
+    ; server_config = config/mcp_server.cfg
+
+    [model]
+    model = google_anthropic_vertex:claude-opus-5-5
+    ; base_url = http://localhost:11434
+
+    [agent]
+    log_level = WARNING
+
+    [provider.google_anthropic_vertex]
+    max_tokens = 16000
+    ; project = my-gcp-project
+    location = global
+
+The agent reaches the MCP server in one of two ways; give exactly one of:
+
+``url``
+    the URL of an MCP server already running with the streamable HTTP transport, e.g. started with
+    ``odin-sequencer-mcp --config config/mcp_server.cfg``.
+
+``server_config``
+    an MCP server configuration file. The agent launches the server itself over stdio, using the
+    same Python environment, and stops it on exit. The transport set in the server's configuration
+    is ignored.
+
+Either one given on the command line (``--url`` or ``--server-config``) replaces the other in the
+file.
+
+The ``model`` option is required and has the form ``provider:model``, e.g. ``openai:gpt-5`` or
+``ollama:qwen3:8b``; the model name may itself contain colons. ``base_url`` sets the address of
+the provider's API, for example a self-hosted model server.
+
+Each ``[provider.<name>]`` section gives keyword arguments passed to the chat model when the
+model's provider is ``<name>``, so settings for several providers can be kept in one file and
+selected with ``--model``. Unlike the other sections, the keys of these sections are not checked.
+Their values are converted to Python literals where possible (numbers, ``true`` and ``false``,
+quoted strings, lists), and are otherwise used as strings.
+
+Credentials are not set in the configuration file. Each provider reads them from its own
+environment variables, e.g. ``OPENAI_API_KEY``; Vertex AI uses Google application default
+credentials (``gcloud auth application-default login``).
+
+For Claude on Vertex AI (``google_anthropic_vertex``), ``project`` and ``location`` may be left
+out of the provider section. The project is then taken from the ``GOOGLE_CLOUD_PROJECT`` (or
+``CLOUD_ML_PROJECT_ID``) environment variable, or else from the application default credentials,
+i.e. the gcloud default project. The location is taken from the ``GOOGLE_CLOUD_REGION`` (or
+``CLOUD_ML_REGION``) environment variable, but otherwise defaults to ``us-central1``, which may not
+serve the model you want, so set it in the provider section or the environment. Note that the
+``ANTHROPIC_VERTEX_PROJECT_ID`` and ``GOOGLE_CLOUD_LOCATION`` variables are not used.
+
+Using the agent
+---------------
+
+Type a request at the ``>`` prompt, and type ``exit`` or press Ctrl-D to quit. The agent follows
+the instructions published by the MCP server: it discovers sequences and reads their descriptions
+before running them. In a terminal, replies are rendered as Markdown as they stream, a spinner
+shows what the agent is doing, each tool call is shown, and progress notifications from the server
+are printed while a sequence runs. A toolbar below the prompt shows the model, the connection to
+the MCP server and the number of tokens used in the session.
+
+Prompts are kept in a history file between sessions (``history_file``, by default
+``~/.odin-sequencer-agent-history``) and can be recalled with the up and down keys. Press
+Esc-Enter to start a new line within a prompt.
+
+The conversation history is kept for the whole session, so later requests can refer to earlier
+ones. When input or output is not a terminal, e.g. when requests are piped in, the agent reads
+lines with plain input and prints plain text, so that it can be scripted.
+
+Approving changes
+~~~~~~~~~~~~~~~~~
+
+Before calling any tool that the MCP server does not mark as read-only (``execute_sequence``,
+``abort_sequence``, ``reload_sequences`` and ``call_context_method``), the agent describes the
+call, e.g. the sequence to run and its parameters, and asks for approval:
+
+``y``
+    run it.
+
+``a``
+    run it, and allow it without asking for the rest of the session. This covers the specific
+    sequence (with any parameters) or context method, not every sequence or method;
+    ``abort_sequence`` and ``reload_sequences`` are allowed as a whole.
+
+anything else
+    reject it, with an optional reason that is passed back to the model.
+
+The discovery and status tools run without asking. As with other clients, the context method
+allowlist of the MCP server still limits which context methods can be called at all.
+
+Cancelling
+~~~~~~~~~~
+
+Press Ctrl-C while the agent is replying, or when asked for approval, to cancel the current request
+without leaving the agent; the conversation can then continue. Cancelling the agent does not stop a
+sequence it started, so if a sequence is still running the agent asks whether to abort it.
+
+Commands
+~~~~~~~~
+
+Input starting with ``/`` is a command, handled by the agent itself without the model. Press Tab to
+complete command names.
+
+``/help``
+    show the commands.
+
+``/tools``
+    list the MCP server's tools, and which need approval.
+
+``/sequences [module] [pattern]``
+    list sequences, optionally in a module and/or with names matching a pattern, e.g.
+    ``/sequences *add*``. A single argument containing ``*``, ``?`` or ``[`` is taken as a pattern,
+    and otherwise as a module.
+
+``/status``
+    show the status of the current or most recent sequence execution.
+
+``/abort``
+    abort the running sequence, after confirmation.
+
+``/approvals [reset]``
+    show what is allowed without asking for the rest of the session, or reset it.
+
+``/clear``
+    start a new conversation, so that the agent no longer sees earlier messages. Approvals are
+    kept.
+
+``/exit``, ``/quit``
+    quit the agent.
+
+Commands that call the MCP server's tools, such as ``/abort``, call them directly: typing the
+command is taken as approval.
