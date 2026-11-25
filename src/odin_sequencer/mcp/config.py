@@ -1,70 +1,33 @@
-"""config.py - configuration parsing for the odin-sequencer MCP server.
+"""config.py - shared configuration parsing for the odin-sequencer MCP server and agent.
 
 Configuration options can be given on the command line and/or in an INI-style file specified with
 the --config option, following the model of odin-control. Command-line options take priority over
-the file, which takes priority over default values. An example file:
+the file, which takes priority over default values.
 
-    [sequencer]
-    address = 127.0.0.1
-    ctrl_port = 5555
-    log_port = 6666
+Each application defines its options as a sequence of Option instances, from which both the
+command-line parser and the config file parser are built. Unknown sections and keys in the file
+are rejected, so that typos are not silently ignored.
 
-    [server]
-    transport = stdio
-    host = 127.0.0.1
-    port = 8000
-    log_level = WARNING
-    max_log_lines = 200
-    log_buffer_size = 2000
-    max_list_items = 100
-
-    [context]
-    timeout = 60
-    allow =
-        test_device.read_*
-        test_device.write_reg
-    allow_during_execution = false
-
-The [context] allow option lists glob patterns of context methods that agents may call, one per
-line or comma-separated. Patterns given on the command line replace those in the file. Context
-method calls are refused while a sequence is executing, unless allow_during_execution is true.
+An application may also accept free-form "passthrough" sections named <prefix>.<name>, e.g.
+[provider.openai], whose keys are not checked. Their values are converted to Python literals
+where possible (e.g. 16000 to an integer, true to True), and are otherwise kept as strings.
 
 Tim Nicholls, STFC Detector Systems Software Group.
 """
 
 import argparse
+import ast
 import configparser
-from dataclasses import MISSING, dataclass, field, fields
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 
 class ConfigError(Exception):
     """Exception raised for configuration errors."""
 
 
-@dataclass
-class McpServerConfig:
-    """Resolved configuration of the MCP server."""
-
-    address: str = "127.0.0.1"
-    ctrl_port: int = 5555
-    log_port: int = 6666
-    transport: str = "stdio"
-    host: str = "127.0.0.1"
-    port: int = 8000
-    log_level: str = "WARNING"
-    max_log_lines: int = 200
-    log_buffer_size: int = 2000
-    max_list_items: int = 100
-    context_timeout: float = 60.0
-    allow_context_during_execution: bool = False
-    allow_context_methods: List[str] = field(default_factory=list)
-    config_file: Optional[str] = None
-    allow_context_methods_source: str = "none"
-
-
 @dataclass(frozen=True)
-class _Option:
+class Option:
     """Definition of a configuration option, available on the command line and in the file."""
 
     name: str
@@ -75,6 +38,7 @@ class _Option:
     option_type: Callable[[str], Any] = str
     choices: Optional[Tuple[str, ...]] = None
     multiple: bool = False
+    metavar: Optional[str] = None
 
 
 def positive_int(value: str) -> int:
@@ -116,77 +80,45 @@ def boolean(value: str) -> bool:
 boolean.__name__ = "boolean"
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-TRANSPORTS = ("stdio", "streamable-http")
-
-OPTIONS = (
-    _Option("address", "sequencer", "address", "--address", "sequencer RPC server address"),
-    _Option("ctrl_port", "sequencer", "ctrl_port", "--ctrl-port", "sequencer RPC control port",
-            int),
-    _Option("log_port", "sequencer", "log_port", "--log-port", "sequencer RPC log port", int),
-    _Option("transport", "server", "transport", "--transport", "MCP transport",
-            choices=TRANSPORTS),
-    _Option("host", "server", "host", "--host", "host for streamable-http transport"),
-    _Option("port", "server", "port", "--port", "port for streamable-http transport", int),
-    _Option("log_level", "server", "log_level", "--log-level",
-            "logging level for server diagnostics, written to stderr", choices=LOG_LEVELS),
-    _Option("max_log_lines", "server", "max_log_lines", "--max-log-lines",
-            "maximum number of new log lines returned to the agent in each execution status; "
-            "earlier lines can be retrieved with get_recent_logs", positive_int),
-    _Option("log_buffer_size", "server", "log_buffer_size", "--log-buffer-size",
-            "number of recent sequence log lines retained by the server", positive_int),
-    _Option("max_list_items", "server", "max_list_items", "--max-list-items",
-            "maximum number of sequences or context methods listed at once; larger listings show "
-            "the number in each module or context instead, so the agent can narrow them",
-            positive_int),
-    _Option("context_timeout", "context", "timeout", "--context-timeout",
-            "timeout in seconds for context method calls", float),
-    _Option("allow_context_during_execution", "context", "allow_during_execution",
-            "--allow-context-during-execution",
-            "allow context method calls while a sequence is executing. Sequences are expected to "
-            "access the hardware they need themselves while running, so such calls are refused "
-            "unless this is enabled", boolean),
-    _Option("allow_context_methods", "context", "allow", "--allow-context-method",
-            "allow calls to context methods matching a glob pattern of the form "
-            "'context.method', e.g. 'test_device.read_reg' or 'psu.*'. May be repeated, and "
-            "replaces any patterns in the config file. Context method calls are disabled if no "
-            "patterns are given", multiple=True),
-)
-
-_DEFAULTS = {f.name: f.default for f in fields(McpServerConfig) if f.default is not MISSING}
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    """Build the command-line argument parser from the option definitions.
+def build_arg_parser(
+    options: Sequence[Option], defaults: Mapping[str, Any], description: str
+) -> argparse.ArgumentParser:
+    """Build a command-line argument parser from option definitions.
 
     All options default to None, so that options not given on the command line do not override
-    values from the config file.
+    values from the config file. Default values are shown in the help text only.
 
+    :param options: definitions of the options
+    :param defaults: default values of the options, keyed by option name, shown in the help text
+    :param description: description of the application, shown in the help text
     :return: the argument parser
     """
-    parser = argparse.ArgumentParser(
-        description="MCP server for odin-sequencer, communicating with the sequencer via RPC"
-    )
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--config", metavar="FILE", help="INI-style configuration file to parse")
 
-    for option in OPTIONS:
+    for option in options:
         kwargs: Dict[str, Any] = {"dest": option.name, "default": None}
         help_text = option.help
         if option.multiple:
-            kwargs.update(action="append", metavar="PATTERN")
-        elif option.option_type is boolean:
-            # Provides --option and --no-option, so the file value can be overridden either way
-            kwargs.update(action=argparse.BooleanOptionalAction)
-            help_text += f" (default: {_DEFAULTS[option.name]})"
+            kwargs.update(action="append", metavar=option.metavar)
         else:
-            kwargs.update(type=option.option_type, choices=option.choices)
-            help_text += f" (default: {_DEFAULTS[option.name]})"
+            if option.option_type is boolean:
+                # Provides --option and --no-option, so the file value can be overridden either way
+                kwargs.update(action=argparse.BooleanOptionalAction)
+            else:
+                kwargs.update(type=option.option_type, choices=option.choices,
+                              metavar=option.metavar)
+            if option.name in defaults:
+                help_text += f" (default: {defaults[option.name]})"
         help_text += f" [file: {option.section}.{option.key}]"
         parser.add_argument(option.switch, help=help_text, **kwargs)
 
     return parser
 
 
-def _split_patterns(value: str) -> List[str]:
+def split_items(value: str) -> List[str]:
     """Split a multi-valued option on newlines and commas, dropping empty items.
 
     :param value: raw option value
@@ -196,15 +128,26 @@ def _split_patterns(value: str) -> List[str]:
             if item.strip()]
 
 
-def parse_config_file(path: str) -> Dict[str, Any]:
+# Passthrough values, keyed by section prefix, then the name after the prefix, then key
+Passthrough = Dict[str, Dict[str, Dict[str, Any]]]
+
+
+def parse_config_file(
+    path: str, options: Sequence[Option], passthrough_prefixes: Sequence[str] = ()
+) -> Tuple[Dict[str, Any], Passthrough]:
     """Parse an INI-style config file.
 
     Unknown sections and keys are rejected, so that typos (e.g. in the context method allowlist)
-    are not silently ignored.
+    are not silently ignored. Sections named <prefix>.<name>, for a prefix in
+    passthrough_prefixes, may contain any keys.
 
     :param path: path of the config file
-    :return: dictionary of the option values given in the file, converted to their types and
-             keyed by option name
+    :param options: definitions of the options that may appear in the file
+    :param passthrough_prefixes: prefixes of the passthrough section names accepted
+    :return: tuple of a dictionary of the option values given in the file, converted to their
+             types and keyed by option name, and the passthrough values, keyed by prefix, then
+             the name after the prefix, then key. Every prefix is present, even if it has no
+             sections.
     :raises ConfigError: if the file cannot be read or contains invalid options or values
     """
     file_parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(";", "#"))
@@ -214,15 +157,24 @@ def parse_config_file(path: str) -> Dict[str, Any]:
     except (OSError, configparser.Error) as error:
         raise ConfigError(f"Failed to parse configuration file {path}: {error}") from error
 
-    known = {(option.section, option.key): option for option in OPTIONS}
-    known_sections = {option.section for option in OPTIONS}
+    known = {(option.section, option.key): option for option in options}
+    known_sections = {option.section for option in options}
 
     values = {}
+    passthrough: Passthrough = {prefix: {} for prefix in passthrough_prefixes}
     for section in file_parser.sections():
+        prefix, _, name = section.partition(".")
+        if prefix in passthrough and name:
+            passthrough[prefix][name] = {
+                key: passthrough_value(raw) for key, raw in file_parser.items(section)
+            }
+            continue
         if section not in known_sections:
+            valid_sections = sorted(known_sections)
+            valid_sections += [f"{prefix}.<name>" for prefix in passthrough_prefixes]
             raise ConfigError(
                 f"Unknown section [{section}] in configuration file {path}. "
-                f"Valid sections: {', '.join(sorted(known_sections))}"
+                f"Valid sections: {', '.join(valid_sections)}"
             )
         for key, raw in file_parser.items(section):
             option = known.get((section, key))
@@ -234,10 +186,29 @@ def parse_config_file(path: str) -> Dict[str, Any]:
                 )
             values[option.name] = _convert(option, raw, path)
 
-    return values
+    return values, passthrough
 
 
-def _convert(option: _Option, raw: str, path: str) -> Any:
+def passthrough_value(raw: str) -> Any:
+    """Convert a raw passthrough value to a Python literal, if possible.
+
+    Python literals such as numbers, quoted strings, lists, True, False and None are converted.
+    The words true and false are also accepted as booleans, in any case. Other values, including
+    unquoted text, are returned as stripped strings.
+
+    :param raw: raw value from the file
+    :return: the converted value
+    """
+    value = raw.strip()
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    try:
+        return ast.literal_eval(value)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return value
+
+
+def _convert(option: Option, raw: str, path: str) -> Any:
     """Convert and validate a raw option value from the config file.
 
     :param option: definition of the option
@@ -248,7 +219,7 @@ def _convert(option: _Option, raw: str, path: str) -> Any:
     """
     where = f"{option.section}.{option.key} in configuration file {path}"
     if option.multiple:
-        return _split_patterns(raw)
+        return split_items(raw)
     try:
         value = option.option_type(raw.strip())
     except ValueError:
@@ -262,39 +233,58 @@ def _convert(option: _Option, raw: str, path: str) -> Any:
     return value
 
 
-def parse_config(argv: Optional[Sequence[str]] = None) -> McpServerConfig:
-    """Parse configuration from the command line and an optional config file.
+class ParsedOptions(NamedTuple):
+    """Result of parsing the command line and config file."""
+
+    #: the parsed command-line arguments
+    args: argparse.Namespace
+    #: the option values given in the config file, keyed by option name
+    file_values: Dict[str, Any]
+    #: the resolved option values, keyed by option name
+    resolved: Dict[str, Any]
+    #: passthrough values from the config file, as returned by parse_config_file
+    passthrough: Passthrough
+
+
+def parse_options(
+    parser: argparse.ArgumentParser,
+    options: Sequence[Option],
+    argv: Optional[Sequence[str]] = None,
+    passthrough_prefixes: Sequence[str] = (),
+) -> ParsedOptions:
+    """Parse the command line and optional config file, and resolve the option values.
 
     Values are resolved, in order of priority, from the command line, the config file given with
-    --config, and the defaults. Errors are reported in the usual argparse way, exiting with
-    status 2.
+    --config, and the defaults. Options given in neither place are omitted from the resolved
+    values, so that the defaults of the application's configuration class apply. Errors are
+    reported in the usual argparse way, exiting with status 2.
 
+    :param parser: argument parser, as built by build_arg_parser
+    :param options: definitions of the options
     :param argv: command-line arguments, defaulting to sys.argv[1:]
-    :return: resolved configuration
+    :param passthrough_prefixes: prefixes of the passthrough section names accepted in the file
+    :return: the parsed arguments, the values given in the config file, the resolved values and
+             the passthrough values
     :raises SystemExit: with status 2, if the arguments or config file are invalid
     """
-    parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    file_values = {}
+    file_values: Dict[str, Any] = {}
+    passthrough: Passthrough = {prefix: {} for prefix in passthrough_prefixes}
     if args.config:
         try:
-            file_values = parse_config_file(args.config)
+            file_values, passthrough = parse_config_file(
+                args.config, options, passthrough_prefixes
+            )
         except ConfigError as error:
             parser.error(str(error))
 
     resolved = {}
-    for option in OPTIONS:
+    for option in options:
         cli_value = getattr(args, option.name)
         if cli_value is not None:
             resolved[option.name] = cli_value
         elif option.name in file_values:
             resolved[option.name] = file_values[option.name]
 
-    config = McpServerConfig(**resolved, config_file=args.config)
-    if args.allow_context_methods is not None:
-        config.allow_context_methods_source = "command line"
-    elif "allow_context_methods" in file_values:
-        config.allow_context_methods_source = f"config file {args.config}"
-
-    return config
+    return ParsedOptions(args, file_values, resolved, passthrough)

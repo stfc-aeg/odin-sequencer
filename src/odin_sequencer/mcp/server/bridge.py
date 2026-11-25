@@ -19,8 +19,12 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from ..rpc.client import OdinSequencerClient, OdinSequencerClientCancelled, OdinSequencerClientError
-from ..rpc.protocol import ExecuteParams, ExecuteScope
+from ...rpc.client import (
+    OdinSequencerClient,
+    OdinSequencerClientCancelled,
+    OdinSequencerClientError,
+)
+from ...rpc.protocol import ExecuteParams, ExecuteScope
 
 try:
     import numpy as np

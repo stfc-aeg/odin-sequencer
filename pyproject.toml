@@ -59,7 +59,7 @@ test = [
 ]
 
 [project.scripts]
-odin-sequencer-mcp = "odin_sequencer.mcp.server:main"
+odin-sequencer-mcp = "odin_sequencer.mcp.server.app:main"
 
 [project.urls]
 GitHub = "https://github.com/stfc-aeg/odin-sequencer.git"

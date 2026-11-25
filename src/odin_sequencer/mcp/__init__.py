@@ -1,12 +1,12 @@
 """Model Context Protocol (MCP) support for odin-sequencer.
 
-This package currently implements a standalone MCP server that allows AI agents to discover and
-execute sequences, and call allowed context methods, on an odin-sequencer instance via its RPC
-interface:
+This package is divided into subpackages:
 
-- ``bridge``: SequencerBridge, which communicates with the sequencer using RPC clients
-- ``server``: the MCP server application and the ``odin-sequencer-mcp`` entry point
-- ``config``: configuration parsing from the command line and an INI-style file
-
-It may be extended in future with MCP client or agent functionality.
+- ``server``: a standalone MCP server, ``odin-sequencer-mcp``, that allows AI agents to discover
+  and execute sequences, and call allowed context methods, on an odin-sequencer instance via its
+  RPC interface
+- ``agent``: an interactive chat agent, ``odin-sequencer-agent``, that operates an odin-sequencer
+  instance through the MCP server, using a chat model of the user's choice
+- ``config``: configuration parsing from the command line and an INI-style file, shared by the
+  server and agent
 """

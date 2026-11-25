@@ -9,8 +9,8 @@ pytest.importorskip("mcp")
 
 from mcp import Client  # noqa: E402
 
-from odin_sequencer.mcp.bridge import SequencerBridge  # noqa: E402
-from odin_sequencer.mcp.server import build_server  # noqa: E402
+from odin_sequencer.mcp.server.app import build_server  # noqa: E402
+from odin_sequencer.mcp.server.bridge import SequencerBridge  # noqa: E402
 
 from .fake_sequencer import FakeSequencer, make_factory  # noqa: E402
 

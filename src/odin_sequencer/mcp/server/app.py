@@ -1,4 +1,4 @@
-"""server.py - MCP server for odin-sequencer.
+"""app.py - MCP server for odin-sequencer.
 
 This module implements a standalone Model Context Protocol (MCP) server that allows AI agents to
 discover and execute sequences, and call allowed context methods, on an odin-sequencer instance.
@@ -328,7 +328,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     """Run the odin-sequencer MCP server.
 
     Configuration is parsed from the command line and an optional INI-style file given with
-    --config. See odin_sequencer.mcp.config for details.
+    --config. See odin_sequencer.mcp.server.config for details.
 
     :param argv: command-line arguments, defaulting to sys.argv[1:]
     """

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from odin_sequencer.mcp.bridge import BridgeError, BridgeTimeoutError, SequencerBridge
+from odin_sequencer.mcp.server.bridge import BridgeError, BridgeTimeoutError, SequencerBridge
 
 from .fake_sequencer import FakeSequencer, make_factory
 

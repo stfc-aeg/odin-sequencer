@@ -4,7 +4,7 @@ import textwrap
 
 import pytest
 
-from odin_sequencer.mcp.config import McpServerConfig, parse_config
+from odin_sequencer.mcp.server.config import McpServerConfig, parse_config
 
 FULL_CONFIG = """\
 [sequencer]
