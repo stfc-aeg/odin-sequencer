@@ -11,6 +11,7 @@ import logging
 import sys
 from typing import Optional, Sequence
 
+from ..log import setup_logging
 from .config import parse_config
 
 
@@ -23,7 +24,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     :param argv: command-line arguments, defaulting to sys.argv[1:]
     """
     config = parse_config(argv)
-    logging.basicConfig(stream=sys.stderr, level=config.log_level)
+    setup_logging(config.log_level)
 
     try:
         from .chat import run

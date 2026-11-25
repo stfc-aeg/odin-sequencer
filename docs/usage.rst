@@ -43,6 +43,11 @@ Running and configuring the MCP server
 The MCP server is normally launched by the agent's MCP client, using the stdio transport. It can
 also serve the streamable HTTP transport (``--transport streamable-http``).
 
+Diagnostic messages are written to stderr at the level set by ``log_level``, in the same format as
+odin-control, e.g. ``[D 261125 10:22:35 app:368] Context method calls are disabled``. The prefix
+is coloured by level when stderr is a terminal. With the streamable HTTP transport, each request is
+logged at ``INFO`` level.
+
 Options can be given on the command line and/or in an INI-style configuration file specified with
 ``--config``. Command-line options take priority over the file, which takes priority over the
 defaults. Unknown sections or options in the file are rejected, so that a typo cannot silently

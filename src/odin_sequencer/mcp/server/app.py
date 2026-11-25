@@ -14,7 +14,6 @@ Tim Nicholls, STFC Detector Systems Software Group.
 import functools
 import json
 import logging
-import sys
 import time
 from typing import Any, Callable, Optional
 
@@ -23,6 +22,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
+from ..log import setup_logging
 from .bridge import BridgeError, SequencerBridge
 from .config import parse_config
 
@@ -324,6 +324,24 @@ def build_server(  # noqa: C901
     return server
 
 
+def run_streamable_http(server: MCPServer, host: str, port: int, log_level: str) -> None:
+    """Run the MCP server with the streamable HTTP transport, using uvicorn.
+
+    This replaces MCPServer.run("streamable-http"), so that uvicorn doesn't install its own log
+    configuration: its log output then goes through the root logger, in the same format as the
+    server's, and respects the server's logging level.
+
+    :param server: the MCP server
+    :param host: host to serve on
+    :param port: port to serve on
+    :param log_level: logging level name, e.g. "INFO"
+    """
+    import uvicorn
+
+    app = server.streamable_http_app(host=host)
+    uvicorn.run(app, host=host, port=port, log_config=None, log_level=log_level.lower())
+
+
 def main(argv: Optional[list[str]] = None) -> None:
     """Run the odin-sequencer MCP server.
 
@@ -334,19 +352,20 @@ def main(argv: Optional[list[str]] = None) -> None:
     """
     config = parse_config(argv)
 
-    # Diagnostics must go to stderr, since stdout carries the MCP stdio transport
-    logging.basicConfig(stream=sys.stderr, level=config.log_level)
+    # Diagnostics go to stderr, since stdout carries the MCP stdio transport. This must be set up
+    # before the MCPServer is created, so that the MCP SDK leaves the logging configuration alone
+    setup_logging(config.log_level)
     if config.allow_context_methods:
-        logger.info(
+        logger.debug(
             "Context method calls allowed from %s: %s", config.allow_context_methods_source,
             ", ".join(config.allow_context_methods)
         )
-        logger.info(
+        logger.debug(
             "Context method calls while a sequence is executing are %s",
             "allowed" if config.allow_context_during_execution else "refused"
         )
     else:
-        logger.info("Context method calls are disabled")
+        logger.debug("Context method calls are disabled")
 
     bridge = SequencerBridge(
         config.address, config.ctrl_port, config.log_port,
@@ -363,7 +382,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         if config.transport == "stdio":
             server.run("stdio")
         else:
-            server.run("streamable-http", host=config.host, port=config.port)
+            run_streamable_http(server, config.host, config.port, config.log_level)
     finally:
         bridge.close()
 
