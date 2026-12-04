@@ -33,7 +33,7 @@ def stream_supports_color(stream: TextIO) -> bool:
             and os.environ.get("TERM", "") != "dumb"
             and not os.environ.get("NO_COLOR")
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         # It's always better to fall back to plain output than to fail at startup
         return False
 
@@ -78,7 +78,7 @@ class LogFormatter(logging.Formatter):
         """
         try:
             record.message = record.getMessage()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - any error from the message is reported in it
             record.message = f"Bad message ({error!r}): {record.__dict__!r}"
 
         record.asctime = self.formatTime(record, self.datefmt)

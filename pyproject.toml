@@ -72,8 +72,12 @@ name = "Tim Nicholls"
 version_file = "src/odin_sequencer/_version.py"
 
 [tool.ruff]
-src = ["src", "tests"]
+src = ["src"] #, "tests"]
 line-length = 100
+
+[tool.ruff.per-file-target-version]
+# The mcp and agent extras require Python 3.10 or later, so their code may use e.g. match statements
+"src/odin_sequencer/mcp/**/*.py" = "py310"
 
 [tool.ruff.lint]
 select = [
@@ -83,6 +87,9 @@ select = [
     "F",    # pyflakes rules
     "W",    # pycodestyle warnings
     "I",    # isort
+    "PLR",  # magic values and long functions
+    "SIM",  # similarities, collapsible conditionals
+    "BLE",  # broad exception clauses
 ]
 
 [tool.ruff.lint.pydocstyle]
