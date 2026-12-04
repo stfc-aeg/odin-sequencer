@@ -52,6 +52,9 @@ def sequencer():
         def get_array(self):
             return np.arange(4)
 
+        def scale(self, value, factor=1, offset=0):
+            return value * factor + offset
+
     method_info = {"signature": "()", "doc": "", "params": {}}
     seq.add_context("test_device", Device(), {
         "type": "Device", "doc": "",
@@ -185,6 +188,15 @@ def test_call_context_method_allowed(make_bridge):
     assert bridge.call_context_method("test_device", "get_array") == {
         "type": "ndarray", "dtype": str(np.arange(4).dtype), "shape": [4], "data": [0, 1, 2, 3]
     }
+
+
+def test_call_context_method_forwards_kwargs(make_bridge):
+    """Test that positional and keyword arguments are both passed to the context method."""
+    bridge = make_bridge(allowed_context_methods=["test_device.*"])
+    assert bridge.call_context_method("test_device", "scale", [2], {"factor": 3}) == 6
+    assert bridge.call_context_method(
+        "test_device", "scale", kwargs={"value": 2, "offset": 1}
+    ) == 3
 
 
 def test_call_context_method_refused_while_executing(make_bridge, sequencer,
@@ -578,6 +590,42 @@ def test_lost_execution_is_abandoned(make_bridge, sequencer):
         assert status["state"] == "completed"
     finally:
         late.set()
+        release.set()
+
+
+def test_marking_lost_execution_again_keeps_newer_slot(make_bridge, sequencer):
+    """Test that a lost execution marked lost again does not disturb a newer execution.
+
+    Two concurrent status requests could both find an execution lost. Previously, the second
+    replaced the execution slot again, orphaning the slot used by a newer execution, so it was
+    never closed.
+    """
+    release = threading.Event()
+
+    def vanishing(seq):
+        seq.is_executing = False
+        release.wait(5)
+
+    sequencer.add_sequence("vanishing", vanishing)
+    bridge = make_bridge(lost_grace=0.1)
+    try:
+        bridge.start_sequence("vanishing")
+        lost = bridge._execution
+        wait_until(lambda: bridge.poll_execution(0.05)["state"] == "lost")
+        error = lost.error
+
+        bridge.start_sequence("add", {"a": 1, "b": 1})
+        newer = bridge._execution
+        assert newer.slot is bridge._exec_slot
+
+        # Simulate a concurrent request marking the lost execution lost a second time
+        with bridge._state_lock:
+            bridge._mark_lost(lost, "second report")
+
+        assert bridge._exec_slot is newer.slot
+        assert lost.error == error
+        assert run_to_completion(bridge)["result"] == 2
+    finally:
         release.set()
 
 
