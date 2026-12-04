@@ -41,7 +41,9 @@ Running and configuring the MCP server
 --------------------------------------
 
 The MCP server is normally launched by the agent's MCP client, using the stdio transport. It can
-also serve the streamable HTTP transport (``--transport streamable-http``).
+also serve the streamable HTTP transport (``--transport streamable-http``). The HTTP endpoint has
+no authentication: see :ref:`mcp-network-exposure` before binding it to anything other than
+``127.0.0.1``.
 
 Diagnostic messages are written to stderr at the level set by ``log_level``, in the same format as
 odin-control, e.g. ``[D 261125 10:22:35 app:368] Context method calls are disabled``. The prefix
@@ -60,10 +62,10 @@ annotated example is provided in ``config/mcp_server.cfg``::
     log_port = 6666
 
     [server]
-    transport = stdio      ; stdio or streamable-http
+    transport = streamable-http ; stdio (the default) or streamable-http
     host = 127.0.0.1       ; host and port for streamable-http
     port = 8000
-    log_level = WARNING    ; diagnostics are written to stderr
+    log_level = INFO       ; diagnostics are written to stderr; the default is WARNING
     max_log_lines = 200    ; new log lines returned in each execution status
     log_buffer_size = 2000 ; recent log lines retained, available via get_recent_logs
     max_list_items = 100   ; sequences or context methods listed at once
@@ -159,6 +161,33 @@ discovery and status tools are left unprompted. Note that permission rules are e
 client, whereas the context method allowlist is enforced by the MCP server itself; use the
 allowlist to restrict which hardware operations are possible at all, and permission rules to
 require confirmation of those that are.
+
+.. _mcp-network-exposure:
+
+Network exposure of the streamable HTTP transport
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The streamable HTTP transport does not authenticate clients. Anyone who can reach the server's
+host and port can use every tool it offers, including ``execute_sequence``, ``abort_sequence``,
+``reload_sequences`` and any allowed context methods. Client permission rules give no protection
+here, because a client that ignores them can connect directly.
+
+By default the server binds to ``127.0.0.1``, so only processes on the same machine can connect. In
+this case the MCP SDK also checks the ``Host`` and ``Origin`` headers of each request, which
+protects against DNS rebinding attacks from web pages open in a local browser.
+
+Setting ``host`` to another address, e.g. ``0.0.0.0``, accepts unauthenticated connections from
+the network and turns off the ``Host`` and ``Origin`` checks. Only do this on a trusted network,
+such as an isolated instrument or control network, and restrict access with a firewall where
+possible. The real limits on what can be done to the system are:
+
+- the context method allowlist;
+- the safety checks in the sequences themselves.
+
+So keep the allowlist minimal, and make sure sequences refuse dangerous operations themselves.
+
+The stdio transport is not exposed to the network. The server is a child process of the client
+that launched it.
 
 
 MCP agent
