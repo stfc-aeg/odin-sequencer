@@ -5,7 +5,11 @@ an odin-sequencer instance through the MCP server, asking the user to approve an
 may change the system:
 
 - ``app``: the ``odin-sequencer-agent`` entry point
-- ``chat``: the LangChain agent and interactive chat session
+- ``cli``: the command-line front end, running a chat session in the terminal
+- ``engine``: the LangChain agent and chat session, independent of the user interface
+- ``frontend``: the interface between the engine and a user interface (``AgentUI``)
+- ``terminal``: the terminal user interface (``TerminalUI``)
+- ``session``, ``commands``, ``approvals``: session state, slash commands and tool call approvals
 - ``config``: the agent's configuration options
 
 The agent requires Python 3.11 or later and the ``agent`` extra, with the extra for the chosen

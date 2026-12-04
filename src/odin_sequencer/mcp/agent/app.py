@@ -27,7 +27,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     setup_logging(config.log_level)
 
     try:
-        from .chat import run
+        from .cli import run
     except ImportError as error:
         sys.exit(
             f"The odin-sequencer agent requires Python 3.11 or later and the agent extra, e.g. "

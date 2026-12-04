@@ -1,10 +1,13 @@
-"""chat.py - interactive chat agent using the tools of the odin-sequencer MCP server.
+"""engine.py - chat agent engine using the tools of the odin-sequencer MCP server.
 
 The agent is built with LangChain: a chat model, given by the configuration, is given the tools
 of the MCP server via an MCP adapter. The server's published instructions are added to the system
 prompt. Before any tool that may change the system runs, the user is asked to approve it. Replies
-are streamed, and progress notifications from the server are shown as they arrive. All
-interaction with the user is handled by ChatUI.
+are streamed, and progress notifications from the server are shown as they arrive.
+
+The engine is independent of how the user interacts with it: all interaction goes through an
+AgentUI (see frontend.py), e.g. TerminalUI for the command-line agent. run_session runs a chat
+session with a given user interface.
 
 This module requires Python 3.11 or later and the agent extra: odin-sequencer[agent], plus the
 extra for the chosen model provider, e.g. odin-sequencer[agent,agent-vertex].
@@ -18,7 +21,6 @@ import warnings
 from typing import Any
 from urllib.parse import urlparse
 
-import anyio
 from fastmcp.client import Client
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
@@ -30,11 +32,11 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from .approvals import describe_tool_call, needs_approval, parse_approval
+from .approvals import describe_tool_call, needs_approval
 from .commands import COMMANDS, run_command
 from .config import McpAgentConfig
+from .frontend import AgentUI, TurnInterrupted
 from .session import ChatSession, TokenUsage, call_tool_data, run_cancellable
-from .ui import ChatUI, TurnInterrupted
 
 # The MCP adapter warns on import that it is a beta API, which is not useful to the user
 with warnings.catch_warnings():
@@ -68,7 +70,7 @@ def make_llm(config: McpAgentConfig) -> BaseChatModel:
     )
 
 
-def make_client(config: McpAgentConfig, ui: ChatUI) -> Client:
+def make_client(config: McpAgentConfig, ui: AgentUI) -> Client:
     """Create the MCP client, connecting by URL or launching the server over stdio.
 
     A launched server is run with the same Python interpreter as the agent, so it comes from the
@@ -167,7 +169,7 @@ async def build_agent(adapter: MCPAdapter, llm: BaseChatModel) -> tuple[Any, lis
 
 
 async def stream_run(
-    agent, run_input: Any, config: dict, ui: ChatUI, usage: TokenUsage | None = None
+    agent, run_input: Any, config: dict, ui: AgentUI, usage: TokenUsage | None = None
 ) -> None:
     """Run the agent, streaming the reply text and showing tool calls as they happen.
 
@@ -188,7 +190,7 @@ async def stream_run(
             show_updates(data, ui)
 
 
-def show_updates(updates: dict[str, Any], ui: ChatUI) -> None:
+def show_updates(updates: dict[str, Any], ui: AgentUI) -> None:
     """Show the tool calls and tool results in the state updates of a run.
 
     :param updates: state updates, keyed by the name of the node that made them
@@ -213,7 +215,7 @@ async def review_tool_call(request: dict, session: ChatSession) -> dict:
     sequence or context method, or other tools as a whole, and calls it covers are then
     approved without asking.
 
-    :raises TurnInterrupted: if the user pressed Ctrl-C
+    :raises TurnInterrupted: if the user cancelled the turn
     """
     ui = session.ui
     description = describe_tool_call(request["name"], request["args"])
@@ -221,18 +223,13 @@ async def review_tool_call(request: dict, session: ChatSession) -> dict:
         ui.info(f"Auto-approved: {description.one_line()}")
         return {"type": "approve"}
 
-    ui.approval_request(description.summary, description.details)
-    approval = parse_approval(
-        await ui.ask(f"Run it? [y]es, [N]o, [a]lways allow {description.scope_label}: ")
-    )
-    if approval == "always":
+    review = await ui.review(description)
+    if review.decision == "always":
         session.auto_approved[description.scope] = description.scope_label
         ui.info(f"Allowed {description.scope_label} without asking for the rest of the session.")
-    if approval != "reject":
+    if review.decision != "reject":
         return {"type": "approve"}
-
-    reason = (await ui.ask("Reason for rejecting (optional): ") or "").strip()
-    return {"type": "reject", "message": reason} if reason else {"type": "reject"}
+    return {"type": "reject", "message": review.reason} if review.reason else {"type": "reject"}
 
 
 async def run_until_paused(session: ChatSession, run_input: Any) -> None:
@@ -249,7 +246,7 @@ async def run_until_paused(session: ChatSession, run_input: Any) -> None:
 async def run_turn(session: ChatSession, prompt: str) -> None:
     """Send one prompt, asking for approval whenever the run pauses before a tool call.
 
-    :raises TurnInterrupted: if the user pressed Ctrl-C when asked for approval
+    :raises TurnInterrupted: if the user cancelled the turn when asked for approval
     """
     agent, config = session.agent, session.run_config
     run_input: Any = {"messages": [{"role": "user", "content": prompt}]}
@@ -268,12 +265,12 @@ async def run_turn(session: ChatSession, prompt: str) -> None:
 
 
 async def chat_turn(session: ChatSession, prompt: str) -> None:
-    """Send one prompt, allowing the user to cancel the turn with Ctrl-C.
+    """Send one prompt, allowing the user to cancel the turn, e.g. with Ctrl-C.
 
     If the turn is cancelled, the conversation is repaired so that it can continue, and the user
     is offered the chance to abort a sequence left running.
     """
-    if await run_cancellable(run_turn, session, prompt):
+    if await run_cancellable(session.ui, run_turn, session, prompt):
         session.ui.warning("Cancelled.")
         await repair_after_cancel(session)
         await offer_abort(session)
@@ -330,10 +327,10 @@ async def offer_abort(session: ChatSession) -> None:
 
     sequence = status.get("sequence") or "unknown"
     try:
-        answer = await ui.ask(f"Sequence '{sequence}' is still running. Abort it? [y/N] ")
+        abort = await ui.confirm(f"Sequence '{sequence}' is still running. Abort it?")
     except TurnInterrupted:
-        answer = None
-    if parse_approval(answer) != "approve":
+        abort = False
+    if not abort:
         ui.info("The sequence is still running. Ask the agent about its status or to abort it.")
         return
 
@@ -346,12 +343,12 @@ async def offer_abort(session: ChatSession) -> None:
     ui.info(result.get("message", "Abort requested."))
 
 
-async def chat(config: McpAgentConfig) -> None:
-    """Run the interactive chat session until the user exits.
+async def run_session(config: McpAgentConfig, ui: AgentUI) -> None:
+    """Run a chat session with the given user interface until the user exits.
 
     :param config: agent configuration
+    :param ui: user interface
     """
-    ui = ChatUI(history_file=config.history_file)
     llm = make_llm(config)
     ui.info(f"Using model {config.model}.")
     ui.info(f"Connecting to {describe_connection(config)}.")
@@ -363,11 +360,8 @@ async def chat(config: McpAgentConfig) -> None:
             connection=short_connection(config),
         )
         ui.set_commands({name: (c.help, c.arguments) for name, c in COMMANDS.items()})
-        ui.set_toolbar(session.toolbar)
-        ui.info(
-            "Type /help for commands, and 'exit' or Ctrl-D to quit. Press Ctrl-C to cancel a "
-            "reply." + (" Press Esc-Enter for a new line." if ui.interactive else "")
-        )
+        ui.set_status(session.toolbar)
+        ui.info(ui.welcome_text)
 
         while (prompt := await ui.read_prompt()) is not None:
             prompt = prompt.strip()
@@ -385,11 +379,3 @@ async def chat(config: McpAgentConfig) -> None:
                 # Report the error and carry on, rather than ending the session
                 logger.debug("Turn failed", exc_info=True)
                 ui.error(f"{type(e).__name__}: {e}")
-
-
-def run(config: McpAgentConfig) -> None:
-    """Run the chat session in an event loop.
-
-    :param config: agent configuration
-    """
-    anyio.run(chat, config)

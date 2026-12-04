@@ -27,18 +27,18 @@ from prompt_toolkit.document import Document  # noqa: E402
 from prompt_toolkit.history import FileHistory, InMemoryHistory  # noqa: E402
 from rich.console import Console  # noqa: E402
 
-from odin_sequencer.mcp.agent import chat, commands  # noqa: E402
+from odin_sequencer.mcp.agent import commands, engine  # noqa: E402
 from odin_sequencer.mcp.agent.approvals import (  # noqa: E402
     ToolCallDescription,
     describe_tool_call,
     parse_approval,
 )
 from odin_sequencer.mcp.agent.config import McpAgentConfig  # noqa: E402
-from odin_sequencer.mcp.agent.session import TokenUsage  # noqa: E402
-from odin_sequencer.mcp.agent.ui import (  # noqa: E402
-    ChatUI,
+from odin_sequencer.mcp.agent.frontend import AgentUI, TurnInterrupted  # noqa: E402
+from odin_sequencer.mcp.agent.session import TokenUsage, run_cancellable  # noqa: E402
+from odin_sequencer.mcp.agent.terminal import (  # noqa: E402
     CommandCompleter,
-    TurnInterrupted,
+    TerminalUI,
     format_call,
     make_history,
     split_complete_blocks,
@@ -47,7 +47,7 @@ from odin_sequencer.mcp.agent.ui import (  # noqa: E402
 
 def plain_ui(console=None):
     """Make a non-interactive user interface, with plain output unless given a console."""
-    return ChatUI(interactive=False, console=console or Console(force_terminal=False))
+    return TerminalUI(interactive=False, console=console or Console(force_terminal=False))
 
 
 def make_tool(annotations):
@@ -68,20 +68,20 @@ def make_tool(annotations):
 ])
 def test_needs_approval(annotations, expected):
     """Test that only tools marked read-only run without approval."""
-    assert chat.needs_approval(make_tool(annotations)) is expected
+    assert engine.needs_approval(make_tool(annotations)) is expected
 
 
 def test_make_llm(monkeypatch):
     """Test that the chat model is created with the provider's settings and base URL."""
     calls = []
-    monkeypatch.setattr(chat, "init_chat_model", lambda *args, **kwargs: calls.append(
+    monkeypatch.setattr(engine, "init_chat_model", lambda *args, **kwargs: calls.append(
         (args, kwargs)) or "llm")
     config = McpAgentConfig(
         model="ollama:qwen3:8b", url="http://h/mcp", base_url="http://localhost:11434",
         provider_settings={"ollama": {"temperature": 0.2}, "openai": {"max_tokens": 1}},
     )
 
-    assert chat.make_llm(config) == "llm"
+    assert engine.make_llm(config) == "llm"
     assert calls == [(("qwen3:8b",), {
         "model_provider": "ollama", "temperature": 0.2, "base_url": "http://localhost:11434",
     })]
@@ -89,14 +89,14 @@ def test_make_llm(monkeypatch):
 
 def test_make_client_url():
     """Test that a URL connects with the streamable-http transport."""
-    client = chat.make_client(McpAgentConfig(model="a:b", url="http://h:8000/mcp"), plain_ui())
+    client = engine.make_client(McpAgentConfig(model="a:b", url="http://h:8000/mcp"), plain_ui())
     assert isinstance(client.transport, StreamableHttpTransport)
     assert client.transport.url == "http://h:8000/mcp"
 
 
 def test_make_client_stdio():
     """Test that a server configuration launches the server over stdio, with the same Python."""
-    client = chat.make_client(
+    client = engine.make_client(
         McpAgentConfig(model="a:b", server_config="server.cfg"), plain_ui()
     )
     transport = client.transport
@@ -110,8 +110,8 @@ def test_make_client_stdio():
 
 def test_describe_connection():
     """Test the description of the connection shown to the user."""
-    assert "http://h/mcp" in chat.describe_connection(McpAgentConfig(model="a:b", url="http://h/mcp"))
-    assert "launched with configuration s.cfg" in chat.describe_connection(
+    assert "http://h/mcp" in engine.describe_connection(McpAgentConfig(model="a:b", url="http://h/mcp"))
+    assert "launched with configuration s.cfg" in engine.describe_connection(
         McpAgentConfig(model="a:b", server_config="s.cfg"))
 
 
@@ -222,20 +222,20 @@ def test_parse_approval(answer, expected):
 def test_unanswered_tool_calls():
     """Test that cancelled results are made for unanswered calls in the last AI message only."""
     calls = [{"name": "a", "args": {}, "id": "1"}, {"name": "b", "args": {}, "id": "2"}]
-    assert chat.unanswered_tool_calls([]) == []
-    assert chat.unanswered_tool_calls([HumanMessage("hi")]) == []
-    assert chat.unanswered_tool_calls([HumanMessage("hi"), AIMessage("hello")]) == []
+    assert engine.unanswered_tool_calls([]) == []
+    assert engine.unanswered_tool_calls([HumanMessage("hi")]) == []
+    assert engine.unanswered_tool_calls([HumanMessage("hi"), AIMessage("hello")]) == []
 
     messages = [
         AIMessage("", tool_calls=[{"name": "old", "args": {}, "id": "0"}]),
         HumanMessage("hi"), AIMessage("", tool_calls=calls), ToolMessage("ok", tool_call_id="1"),
     ]
-    results = chat.unanswered_tool_calls(messages)
+    results = engine.unanswered_tool_calls(messages)
     assert [(r.tool_call_id, r.name, r.status) for r in results] == [("2", "b", "error")]
-    assert results[0].content == chat.CANCELLED_CONTENT
+    assert results[0].content == engine.CANCELLED_CONTENT
 
     messages.append(ToolMessage("ok", tool_call_id="2"))
-    assert chat.unanswered_tool_calls(messages) == []
+    assert engine.unanswered_tool_calls(messages) == []
 
 
 class FakeClient:
@@ -306,7 +306,7 @@ def make_session(answers, state="idle"):
             interrupt_mode="per_call",
         ),
     ])
-    session = chat.ChatSession(agent, FakeClient(state), plain_ui())
+    session = engine.ChatSession(agent, FakeClient(state), plain_ui())
     questions = []
     answers = iter(answers)
 
@@ -323,10 +323,10 @@ def make_session(answers, state="idle"):
 
 async def check_repaired(session, model):
     """Check that the next turn works, with the cancelled call recorded as cancelled."""
-    await chat.chat_turn(session, "again")
+    await engine.chat_turn(session, "again")
     assert model.seen[-1] == ["HumanMessage", "AIMessage", "ToolMessage", "HumanMessage"]
     messages = (await session.agent.aget_state(session.run_config)).values["messages"]
-    assert messages[2].content == chat.CANCELLED_CONTENT
+    assert messages[2].content == engine.CANCELLED_CONTENT
     assert messages[-1].content == "after cancel"
 
 
@@ -334,7 +334,7 @@ async def check_repaired(session, model):
 async def test_ctrl_c_at_approval_cancels_turn(capsys):
     """Test that Ctrl-C at the approval prompt cancels the turn and repairs the conversation."""
     session, model, questions = make_session([TurnInterrupted()])
-    await chat.chat_turn(session, "go")
+    await engine.chat_turn(session, "go")
     assert "Cancelled." in capsys.readouterr().out
     # Nothing was running, so no abort was offered
     assert session.client.calls == [("get_execution_status", {"wait_s": 0})]
@@ -347,7 +347,7 @@ async def test_sigint_during_tool_cancels_turn_and_offers_abort(capsys, monkeypa
     monkeypatch.setattr(sys.modules[__name__], "SEND_SIGINT", True)
     session, model, questions = make_session(["y", "y"], state="running")
     with anyio.fail_after(5):
-        await chat.chat_turn(session, "go")
+        await engine.chat_turn(session, "go")
     assert "Cancelled." in capsys.readouterr().out
     assert "Sequence 'slow_seq' is still running" in questions[-1]
     assert session.client.calls == [
@@ -362,19 +362,19 @@ async def test_always_approves_sequence_for_session(capsys):
     """Test that answering 'a' allows that sequence, and only it, for the rest of the session."""
     session, _model, questions = make_session(["a", "n", ""])
     add = {"name": "execute_sequence", "args": {"name": "add", "params": {"a": 1}}}
-    assert await chat.review_tool_call(add, session) == {"type": "approve"}
+    assert await engine.review_tool_call(add, session) == {"type": "approve"}
     assert session.auto_approved == {"execute_sequence:add": "sequence add"}
     assert "[a]lways allow sequence add" in questions[0]
 
     # The same sequence with other parameters runs without asking
     add_again = {"name": "execute_sequence", "args": {"name": "add", "params": {"a": 2}}}
-    assert await chat.review_tool_call(add_again, session) == {"type": "approve"}
+    assert await engine.review_tool_call(add_again, session) == {"type": "approve"}
     assert len(questions) == 1
     assert "Auto-approved: Run sequence add (a=2)" in capsys.readouterr().out
 
     # Another sequence still needs approval
     other = {"name": "execute_sequence", "args": {"name": "abortable_sequence"}}
-    assert await chat.review_tool_call(other, session) == {"type": "reject"}
+    assert await engine.review_tool_call(other, session) == {"type": "reject"}
     assert "[a]lways allow sequence abortable_sequence" in questions[1]
 
 
@@ -383,7 +383,7 @@ async def test_reject_with_reason():
     """Test that a rejection carries the reason given."""
     session, _model, _questions = make_session(["n", "not now"])
     request = {"name": "execute_sequence", "args": {}}
-    assert await chat.review_tool_call(request, session) == {
+    assert await engine.review_tool_call(request, session) == {
         "type": "reject", "message": "not now",
     }
 
@@ -453,7 +453,7 @@ def command_session(results=None, state="idle", answers=()):
     """Make a chat session for testing slash commands, with plain output."""
     tools = [make_tool({"read_only_hint": True}), make_tool(None)]
     tools[0].name, tools[1].name = "list_sequences", "execute_sequence"
-    session = chat.ChatSession(
+    session = engine.ChatSession(
         None, FakeClient(state, results), plain_ui(), tools=tools, model="p:m",
         connection="stdio",
     )
@@ -634,8 +634,8 @@ def test_toolbar():
 
 def test_short_connection():
     """Test the brief connection description shown in the toolbar."""
-    assert chat.short_connection(McpAgentConfig(model="a:b", server_config="s.cfg")) == "stdio"
-    assert chat.short_connection(McpAgentConfig(model="a:b", url="http://h:8000/mcp")) == (
+    assert engine.short_connection(McpAgentConfig(model="a:b", server_config="s.cfg")) == "stdio"
+    assert engine.short_connection(McpAgentConfig(model="a:b", url="http://h:8000/mcp")) == (
         "h:8000"
     )
 
@@ -667,8 +667,8 @@ async def test_stream_run_counts_tokens_and_shows_complete_messages(capsys):
     })
     agent = create_agent(FakeModel(seen=[], responses=[reply]), tools=[])
     usage = TokenUsage()
-    await chat.stream_run(agent, {"messages": [{"role": "user", "content": "hi"}]}, {},
-                          plain_ui(), usage)
+    await engine.stream_run(agent, {"messages": [{"role": "user", "content": "hi"}]}, {},
+                            plain_ui(), usage)
     assert "the reply" in capsys.readouterr().out
     assert (usage.input, usage.output) == (10, 5)
 
@@ -684,3 +684,71 @@ def test_rich_tables_show_square_brackets():
     text = console.export_text()
     assert "/sequences [module]" in text and "[bold]x" in text
     assert "[1, 2]" in text and "[name]" in text
+
+
+def test_terminal_ui_is_an_agent_ui():
+    """Test that TerminalUI provides everything the engine needs from a user interface."""
+    assert isinstance(plain_ui(), AgentUI)
+
+
+@pytest.mark.parametrize("answers, decision, reason", [
+    (["y"], "approve", ""),
+    (["a"], "always", ""),
+    (["n", ""], "reject", ""),
+    ([None, " not now "], "reject", "not now"),
+])
+def test_terminal_review(capsys, answers, decision, reason):
+    """Test that TerminalUI shows the call, then asks for a decision and any reason."""
+    ui, questions, answers = plain_ui(), [], iter(answers)
+
+    async def ask(question):
+        questions.append(question)
+        return next(answers)
+
+    ui.ask = ask
+    description = describe_tool_call("execute_sequence", {"name": "add"})
+    review = anyio.run(ui.review, description)
+    assert (review.decision, review.reason) == (decision, reason)
+    assert "Run sequence add - this may change the system." in capsys.readouterr().out
+    assert questions[0] == "Run it? [y]es, [N]o, [a]lways allow sequence add: "
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("y", True), ("a", False), ("", False), (None, False),
+])
+def test_terminal_confirm(answer, expected):
+    """Test that TerminalUI confirms only on a yes answer, with no as the default."""
+    ui, questions = plain_ui(), []
+
+    async def ask(question):
+        questions.append(question)
+        return answer
+
+    ui.ask = ask
+    assert anyio.run(ui.confirm, "Abort it?") is expected
+    assert questions == ["Abort it? [y/N] "]
+
+
+@pytest.mark.anyio
+async def test_run_cancellable_uses_the_ui_cancel_source():
+    """Test that work is cancelled when the UI reports a cancel request, not only on SIGINT."""
+    cancel, finished = anyio.Event(), []
+
+    class CancellingUI:
+        async def wait_for_cancel(self):
+            await cancel.wait()
+
+    async def work():
+        cancel.set()
+        await anyio.sleep(5)
+        finished.append(True)
+
+    with anyio.fail_after(2):
+        assert await run_cancellable(CancellingUI(), work) is True
+    assert finished == []
+
+    async def quick():
+        finished.append(True)
+
+    assert await run_cancellable(CancellingUI(), quick) is False
+    assert finished == [True]

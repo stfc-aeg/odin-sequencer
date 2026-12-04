@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from .approvals import format_value, needs_approval, parse_approval
+from .approvals import format_value, needs_approval
 from .session import ChatSession, call_tool_data, run_cancellable
 
 logger = logging.getLogger(__name__)
@@ -45,10 +45,7 @@ async def show_help(session: ChatSession, args: list[str]) -> None:
         "Commands", ["Command", "Description"],
         [(command.usage, command.help) for command in COMMANDS.values()],
     )
-    session.ui.info(
-        "Anything else is sent to the agent. Press Ctrl-C to cancel a reply or command, Ctrl-D "
-        "to quit" + (", and Esc-Enter for a new line." if session.ui.interactive else ".")
-    )
+    session.ui.info(f"Anything else is sent to the agent. {session.ui.controls_text}")
 
 
 async def show_tools(session: ChatSession, args: list[str]) -> None:
@@ -152,8 +149,7 @@ async def show_status(session: ChatSession, args: list[str]) -> None:
 
 async def abort(session: ChatSession, args: list[str]) -> None:
     """Abort the running sequence, after asking for confirmation."""
-    answer = await session.ui.ask("Abort the running sequence? [y/N] ")
-    if parse_approval(answer) != "approve":
+    if not await session.ui.confirm("Abort the running sequence?"):
         session.ui.info("Not aborted.")
         return
     result = await call_tool_data(session.client, "abort_sequence")
@@ -225,7 +221,7 @@ async def run_command(session: ChatSession, line: str) -> bool:
         return False
 
     try:
-        if await run_cancellable(command.handler, session, args):
+        if await run_cancellable(session.ui, command.handler, session, args):
             session.ui.warning("Cancelled.")
     except UsageError as error:
         session.ui.error(f"Usage: {error}")

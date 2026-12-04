@@ -3,14 +3,12 @@
 ChatSession holds the agent, its connection to the MCP server, the user interface and the state
 the user builds up during a session, such as approvals and token usage. This module also provides
 helpers shared by chat turns and slash commands: calling MCP tools directly, and running work
-that the user can cancel with Ctrl-C.
+that the user can cancel, e.g. with Ctrl-C in the terminal.
 
 Tim Nicholls, STFC Detector Systems Software Group.
 """
 
 import json
-import logging
-import signal
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping
 
@@ -18,11 +16,9 @@ import anyio
 from fastmcp.client import Client
 from langchain_core.tools import BaseTool
 
-from .ui import ChatUI, TurnInterrupted
+from .frontend import AgentUI, TurnInterrupted
 
 THREAD_ID = "odin-chat"
-
-logger = logging.getLogger(__name__)
 
 
 def format_tokens(count: int) -> str:
@@ -61,7 +57,7 @@ class ChatSession:
 
     agent: Any
     client: Client
-    ui: ChatUI
+    ui: AgentUI
     #: the MCP server's tools, as given to the agent
     tools: list[BaseTool] = field(default_factory=list)
     #: the chat model, as provider:model
@@ -106,26 +102,20 @@ async def call_tool_data(client: Client, name: str, args: dict | None = None) ->
     return json.loads(text) if text else {}
 
 
-async def cancel_on_sigint(scope: anyio.CancelScope) -> None:
-    """Cancel a scope when the user presses Ctrl-C (SIGINT).
+async def cancel_when_requested(ui: AgentUI, scope: anyio.CancelScope) -> None:
+    """Cancel a scope when the user asks to cancel, e.g. by pressing Ctrl-C.
 
+    :param ui: user interface, which says when the user asks to cancel
     :param scope: cancel scope to cancel
     """
-    try:
-        with anyio.open_signal_receiver(signal.SIGINT) as signals:
-            async for _ in signals:
-                logger.debug("SIGINT received: cancelling")
-                scope.cancel()
-                return
-    except NotImplementedError:
-        # Signal receivers aren't available on this platform (e.g. Windows): Ctrl-C keeps its
-        # default behaviour of stopping the agent
-        await anyio.sleep_forever()
+    await ui.wait_for_cancel()
+    scope.cancel()
 
 
-async def run_cancellable(func: Callable[..., Awaitable[Any]], *args: Any) -> bool:
-    """Run work that the user can cancel by pressing Ctrl-C, or Ctrl-C at a question.
+async def run_cancellable(ui: AgentUI, func: Callable[..., Awaitable[Any]], *args: Any) -> bool:
+    """Run work that the user can cancel, either while it runs or when asked a question.
 
+    :param ui: user interface, which says when the user asks to cancel
     :param func: async function to run
     :param args: arguments of the function
     :return: True if the user cancelled the work
@@ -134,7 +124,7 @@ async def run_cancellable(func: Callable[..., Awaitable[Any]], *args: Any) -> bo
     error: Exception | None = None
     with anyio.CancelScope() as scope:
         async with anyio.create_task_group() as task_group:
-            task_group.start_soon(cancel_on_sigint, scope)
+            task_group.start_soon(cancel_when_requested, ui, scope)
             # Errors are caught here, rather than leaving the task group, which would wrap them
             # in an exception group
             try:

@@ -1,8 +1,10 @@
-"""ui.py - terminal input and output for the odin-sequencer MCP agent.
+"""terminal.py - terminal user interface for the odin-sequencer MCP agent.
 
-ChatUI handles all interaction with the user. In a terminal, prompts are read with prompt_toolkit,
-giving line editing, a persistent history and multi-line entry, and output is rendered with rich:
-replies are shown as Markdown as they stream, with a spinner showing what the agent is doing.
+TerminalUI implements the agent's user interface (AgentUI) in a terminal. Prompts are read with
+prompt_toolkit, giving line editing, a persistent history and multi-line entry, and output is
+rendered with rich: replies are shown as Markdown as they stream, with a spinner showing what the
+agent is doing. Questions, e.g. tool call approvals, are asked as text prompts, and the user
+cancels a turn by pressing Ctrl-C.
 
 When input or output is not a terminal (e.g. when input is piped in for a scripted session),
 prompts are read with input() and output is printed as plain text, so that it is easy to process.
@@ -10,7 +12,9 @@ prompts are read with input() and output is printed as plain text, so that it is
 Tim Nicholls, STFC Detector Systems Software Group.
 """
 
+import logging
 import os
+import signal
 import sys
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -30,6 +34,9 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
+from .approvals import ToolCallDescription, parse_approval
+from .frontend import Review, TurnInterrupted
+
 PROMPT = "> "
 
 # Maximum length of the arguments shown for a tool call
@@ -37,9 +44,7 @@ MAX_ARGS_LENGTH = 200
 
 THINKING = "Thinking…"
 
-
-class TurnInterrupted(Exception):
-    """Raised when the user presses Ctrl-C while being asked a question."""
+logger = logging.getLogger(__name__)
 
 
 def split_complete_blocks(text: str) -> tuple[str, str]:
@@ -118,8 +123,8 @@ class CommandCompleter(Completer):
                         yield Completion(argument, start_position=-len(word))
 
 
-class ChatUI:
-    """Terminal input and output for the chat agent."""
+class TerminalUI:
+    """Terminal input and output for the chat agent, implementing AgentUI."""
 
     def __init__(
         self,
@@ -174,6 +179,23 @@ class ChatUI:
         # Whether tool output was printed since the reply text, so a gap is needed before more
         self._after_tool_output = False
 
+    # Help text
+
+    @property
+    def welcome_text(self) -> str:
+        """Return brief help shown when the session starts."""
+        return (
+            "Type /help for commands, and 'exit' or Ctrl-D to quit. Press Ctrl-C to cancel a "
+            "reply." + (" Press Esc-Enter for a new line." if self.interactive else "")
+        )
+
+    @property
+    def controls_text(self) -> str:
+        """Return a description of the input controls, shown by /help."""
+        return "Press Ctrl-C to cancel a reply or command, Ctrl-D to quit" + (
+            ", and Esc-Enter for a new line." if self.interactive else "."
+        )
+
     # Configuration
 
     def set_commands(self, commands: Mapping[str, tuple[str, Sequence[str]]]) -> None:
@@ -183,12 +205,12 @@ class ChatUI:
         """
         self._completer.commands = commands
 
-    def set_toolbar(self, toolbar: Callable[[], str] | None) -> None:
-        """Set the function giving the text of the toolbar shown below the prompt.
+    def set_status(self, status: Callable[[], str] | None) -> None:
+        """Set the function giving the session status, shown in a toolbar below the prompt.
 
-        :param toolbar: function returning the toolbar text, or None for no toolbar
+        :param status: function returning the status text, or None for no toolbar
         """
-        self._toolbar = toolbar
+        self._toolbar = status
 
     # Input
 
@@ -243,6 +265,43 @@ class ChatUI:
             return await anyio.to_thread.run_sync(input, prompt, abandon_on_cancel=True)
         except EOFError:
             return None
+
+    async def review(self, description: ToolCallDescription) -> Review:
+        """Show a tool call that needs approval and ask the user to approve or reject it.
+
+        :param description: plain-language description of the tool call
+        :return: the user's decision, with any reason given for a rejection
+        :raises TurnInterrupted: if the user pressed Ctrl-C
+        """
+        self.approval_request(description.summary, description.details)
+        decision = parse_approval(
+            await self.ask(f"Run it? [y]es, [N]o, [a]lways allow {description.scope_label}: ")
+        )
+        if decision != "reject":
+            return Review(decision)
+        reason = (await self.ask("Reason for rejecting (optional): ") or "").strip()
+        return Review("reject", reason)
+
+    async def confirm(self, question: str) -> bool:
+        """Ask the user a yes/no question, with no as the default.
+
+        :param question: question to ask
+        :return: True if the user answered yes
+        :raises TurnInterrupted: if the user pressed Ctrl-C
+        """
+        return parse_approval(await self.ask(f"{question} [y/N] ")) == "approve"
+
+    async def wait_for_cancel(self) -> None:
+        """Return when the user presses Ctrl-C (SIGINT), to cancel the current turn."""
+        try:
+            with anyio.open_signal_receiver(signal.SIGINT) as signals:
+                async for _ in signals:
+                    logger.debug("SIGINT received: cancelling")
+                    return
+        except NotImplementedError:
+            # Signal receivers aren't available on this platform (e.g. Windows): Ctrl-C keeps its
+            # default behaviour of stopping the agent
+            await anyio.sleep_forever()
 
     # Output outside turns
 
