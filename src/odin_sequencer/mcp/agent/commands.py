@@ -8,11 +8,14 @@ user's approval.
 Tim Nicholls, STFC Detector Systems Software Group.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from .approvals import format_value, needs_approval, parse_approval
 from .session import ChatSession, call_tool_data, run_cancellable
+
+logger = logging.getLogger(__name__)
 
 # Maximum number of log lines shown by /status
 MAX_STATUS_LOGS = 10
@@ -65,14 +68,17 @@ async def show_tools(session: ChatSession, args: list[str]) -> None:
 
 async def show_sequences(session: ChatSession, args: list[str]) -> None:
     """List sequences, optionally in a module and/or matching a name pattern."""
-    if len(args) > 2:
-        raise UsageError(COMMANDS["sequences"].usage)
-    params: dict[str, str] = {}
-    if len(args) == 2:
-        params = {"module": args[0], "pattern": args[1]}
-    elif args:
-        # A single argument is a name pattern if it has wildcards, otherwise a module
-        params = {"pattern" if any(c in args[0] for c in "*?[") else "module": args[0]}
+    params: dict[str, str]
+    match args:
+        case []:
+            params = {}
+        case [arg]:
+            # A single argument is a name pattern if it has wildcards, otherwise a module
+            params = {"pattern" if any(c in arg for c in "*?[") else "module": arg}
+        case [module, pattern]:
+            params = {"module": module, "pattern": pattern}
+        case _:
+            raise UsageError(COMMANDS["sequences"].usage)
 
     listing = await call_tool_data(session.client, "list_sequences", params)
     title = f"Sequences ({listing.get('matched', 0)} of {listing.get('total', 0)})"
@@ -224,5 +230,6 @@ async def run_command(session: ChatSession, line: str) -> bool:
     except UsageError as error:
         session.ui.error(f"Usage: {error}")
     except Exception as error:
+        logger.debug("Command /%s failed", name, exc_info=True)
         session.ui.error(f"/{name} failed: {error}")
     return False

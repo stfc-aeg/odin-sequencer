@@ -104,16 +104,18 @@ class CommandCompleter(Completer):
         text = document.text_before_cursor
         if not text.startswith("/") or "\n" in text:
             return
-        words = text.split(" ")
-        if len(words) == 1:
-            for name, (help_text, _arguments) in self.commands.items():
-                if name.startswith(text[1:]):
-                    yield Completion(f"/{name}", start_position=-len(text), display_meta=help_text)
-        elif len(words) == 2:
-            _help_text, arguments = self.commands.get(words[0][1:], ("", ()))
-            for argument in arguments:
-                if argument.startswith(words[1]):
-                    yield Completion(argument, start_position=-len(words[1]))
+        match text.split(" "):
+            case [command]:
+                for name, (help_text, _arguments) in self.commands.items():
+                    if name.startswith(command[1:]):
+                        yield Completion(
+                            f"/{name}", start_position=-len(command), display_meta=help_text
+                        )
+            case [command, word]:
+                _help_text, arguments = self.commands.get(command[1:], ("", ()))
+                for argument in arguments:
+                    if argument.startswith(word):
+                        yield Completion(argument, start_position=-len(word))
 
 
 class ChatUI:

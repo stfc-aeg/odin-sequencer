@@ -645,6 +645,7 @@ def test_short_connection():
     ("/a", ["/approvals"]),
     ("/approvals ", ["reset"]),
     ("/approvals r", ["reset"]),
+    ("/approvals reset ", []),
     ("/help ", []),
     ("hello", []),
     ("/x\n/", []),

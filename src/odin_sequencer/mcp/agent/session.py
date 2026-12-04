@@ -31,7 +31,7 @@ def format_tokens(count: int) -> str:
     :param count: number of tokens
     :return: the formatted number
     """
-    return str(count) if count < 1000 else f"{count / 1000:.1f}k"
+    return str(count) if count < 1000 else f"{count / 1000:.1f}k"  # noqa: PLR2004
 
 
 @dataclass
@@ -141,7 +141,7 @@ async def run_cancellable(func: Callable[..., Awaitable[Any]], *args: Any) -> bo
                 await func(*args)
             except TurnInterrupted:
                 scope.cancel()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - re-raised below
                 error = e
             task_group.cancel_scope.cancel()
 

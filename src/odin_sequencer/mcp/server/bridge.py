@@ -12,6 +12,7 @@ Tim Nicholls, STFC Detector Systems Software Group.
 """
 
 import collections
+import contextlib
 import difflib
 import fnmatch
 import logging
@@ -187,10 +188,9 @@ class _ClientSlot:
         """
         client, self._client = self._client, None
         if client is not None and close:
-            try:
+            # Best effort: the client is being discarded anyway
+            with contextlib.suppress(Exception):
                 client.close()
-            except Exception:  # pragma: no cover - best effort
-                pass
 
 
 class _Execution:
@@ -235,11 +235,13 @@ class SequencerBridge:
     #: Terminal execution states
     TERMINAL_STATES = ("completed", "aborted", "failed", "lost")
 
-    def __init__(
+    # The parameters are independent settings, each with a default, so are not grouped
+    def __init__(  # noqa: PLR0913
         self,
         address: str = "127.0.0.1",
         ctrl_port: int = 5555,
         log_port: int = 6666,
+        *,
         allowed_context_methods: Iterable[str] = (),
         control_timeout: float = 10.0,
         context_timeout: float = 60.0,
@@ -801,6 +803,8 @@ class SequencerBridge:
             execution.error = str(error)
             execution.error_type = "communication"
         except Exception as error:  # pragma: no cover - defensive
+            # Without this, the execution would be reported as completed with no result
+            logger.exception("Unexpected error executing sequence '%s'", execution.sequence)
             execution.error = f"Unexpected error: {error}"
             execution.error_type = "communication"
         finally:
@@ -1129,12 +1133,11 @@ class SequencerBridge:
             "a summary is returned instead of the data"
         )
         info["head"] = array.ravel()[:20].tolist()
-        try:
+        # Statistics are only added for arrays that support them, e.g. not arrays of strings
+        with contextlib.suppress(TypeError, ValueError):
             info.update(
                 min=array.min().item(), max=array.max().item(), mean=float(array.mean())
             )
-        except (TypeError, ValueError):
-            pass
         return info
 
     def close(self) -> None:

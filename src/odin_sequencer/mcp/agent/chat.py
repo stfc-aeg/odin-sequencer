@@ -340,6 +340,7 @@ async def offer_abort(session: ChatSession) -> None:
     try:
         result = await call_tool_data(session.client, "abort_sequence")
     except Exception as e:
+        logger.debug("Abort failed", exc_info=True)
         ui.error(f"Failed to abort the sequence: {e}")
         return
     ui.info(result.get("message", "Abort requested."))
@@ -381,6 +382,8 @@ async def chat(config: McpAgentConfig) -> None:
                 else:
                     await chat_turn(session, prompt)
             except Exception as e:
+                # Report the error and carry on, rather than ending the session
+                logger.debug("Turn failed", exc_info=True)
                 ui.error(f"{type(e).__name__}: {e}")
 
 
