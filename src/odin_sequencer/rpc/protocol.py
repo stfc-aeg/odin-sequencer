@@ -365,8 +365,10 @@ class RpcErrorResponse(JsonRpcModel):
         if not isinstance(self.error, ErrorParams):
             try:
                 self.error = ErrorParams(**self.error)
-            except Exception:
-                raise ValidationError("The error attribute must be an instance of ErrorParams")
+            except (TypeError, ValidationError) as error:
+                raise ValidationError(
+                    "The error attribute must be an instance of ErrorParams"
+                ) from error
 
 
 class RpcResponseAdapter:

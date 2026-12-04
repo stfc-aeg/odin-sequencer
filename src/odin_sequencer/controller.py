@@ -56,9 +56,12 @@ class SequencerController:
         if options.get("enable_rpc", False):
             try:
                 from odin_sequencer.rpc.server import RpcServer
-            except ImportError:
+            # The RPC subpackage uses syntax that needs Python 3.10, so on older versions it
+            # fails to compile, rather than to import
+            except (ImportError, SyntaxError):
                 logging.error(
-                    "Unable to start RPC server due to missing RPC subpackage installation"
+                    "Unable to start RPC server: it requires Python 3.10 or later and the "
+                    "odin-sequencer[rpc] extra to be installed"
                 )
             else:
                 rpc_options = {k: v for k, v in options.items() if k.startswith("rpc_")}
