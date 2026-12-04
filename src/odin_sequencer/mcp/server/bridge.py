@@ -325,14 +325,13 @@ class SequencerBridge:
 
         :return: the new execution client slot
         """
-        slot = _ClientSlot("execution", lambda: None, self._endpoint)
-
         def capture(message: str) -> None:
             """Capture a log message if the slot is still active."""
+            # slot is bound when the closure is called, after the slot has been created
             if slot.active:
                 self._capture_log(message)
 
-        slot._factory = self._make_factory(capture)
+        slot = _ClientSlot("execution", self._make_factory(capture), self._endpoint)
         return slot
 
     # ----------------------------------------------------------------------------------------
@@ -817,6 +816,7 @@ class SequencerBridge:
         restarted), or the sequencer has been unreachable for unreachable_grace seconds (e.g. it
         has stopped). Without this, the execution thread could wait indefinitely. The waiting
         thread and its client are abandoned, and a new execution client is created on next use.
+        The caller must hold the state lock.
 
         :param execution: the execution to check
         :return: the sequencer status, or None if the execution is finished or the sequencer is
@@ -853,16 +853,23 @@ class SequencerBridge:
     def _mark_lost(self, execution: _Execution, error: str) -> None:
         """Mark an execution as lost, abandoning its execution thread and client.
 
+        Marking an execution that is already lost has no effect. The caller must hold the state
+        lock.
+
         :param execution: the execution to mark as lost
         :param error: error message describing why the execution was lost
         """
+        if execution.lost:
+            return
         execution.lost = True
         execution.error = error
         execution.error_type = "communication"
         execution.finished = time.monotonic()
         self._abandon(execution)
-        # The execution thread holds the old slot lock until it exits, so use a fresh slot
-        self._exec_slot = self._new_exec_slot()
+        # The execution thread holds the old slot lock until it exits, so use a fresh slot. Only
+        # replace the current slot if it belongs to this execution, not to a newer one.
+        if self._exec_slot is execution.slot:
+            self._exec_slot = self._new_exec_slot()
 
     @staticmethod
     def _abandon(execution: _Execution) -> None:
@@ -887,9 +894,11 @@ class SequencerBridge:
         if execution is None:
             return {"state": "idle", "sequence": None, "progress": None}
 
+        # Wait without the state lock held, so that other requests are not blocked
         execution.done.wait(max(0.0, timeout))
 
-        status = self._refresh_execution(execution)
+        with self._state_lock:
+            status = self._refresh_execution(execution)
         progress = self._progress_from_status(status) if status is not None else None
 
         return {
@@ -954,7 +963,8 @@ class SequencerBridge:
                 pass
             return snapshot
 
-        status = self._refresh_execution(execution)
+        with self._state_lock:
+            status = self._refresh_execution(execution)
         state = self._state(execution)
         end = execution.finished if execution.finished is not None else time.monotonic()
         snapshot = {
