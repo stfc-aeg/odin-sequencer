@@ -1,5 +1,11 @@
 
 
+"""exceptions.py - exceptions for the odin-sequencer RPC server.
+
+Tim Nicholls, STFC Detector Systems Software Group.
+"""
+
+
 class RpcServerError(Exception):
     """Exception raised for errors encountered in the RPC server.
 

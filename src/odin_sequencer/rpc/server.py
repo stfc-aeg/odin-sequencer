@@ -160,6 +160,8 @@ class RpcServer:
                     error=ErrorParams(code=e.code, message=e.message, data=e.data)
                 )
             except Exception as e:
+                # Report any other error to the client, rather than letting it stop the server
+                logging.debug("Error dispatching %s request", request.method, exc_info=True)
                 response = RpcErrorResponse(
                     id=request.id,
                     error=ErrorParams(
@@ -397,13 +399,17 @@ class RpcServer:
         try:
             enable = params["enable"]
             if enable == self.manager.auto_reload:
-                logging.debug("Auto reloading is already %s", "enabled" if self.manager.auto_reload else "disabled")
+                logging.debug(
+                    "Auto reloading is already %s",
+                    "enabled" if self.manager.auto_reload else "disabled"
+                )
             else:
                 logging.debug("Setting auto reload to %s", "enabled" if enable else "disabled")
                 self.manager.set_auto_reload(enable)
         except KeyError:
             raise RpcServerError(
-                code=RpcErrorCode.AutoreloadError, message="Auto reload error", data="no enable parameter specified"
+                code=RpcErrorCode.AutoreloadError, message="Auto reload error",
+                data="no enable parameter specified"
             )
         except SequencerError as seq_error:
             raise RpcServerError(

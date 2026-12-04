@@ -289,6 +289,25 @@ class TestRpcErrorResponse:
         with pytest.raises(ValidationError):
             _ = RpcErrorResponse(id=1, error=123)
 
+    def test_error_response_from_dict(self):
+        """Test that an error given as a dictionary is converted to ErrorParams."""
+        response = RpcErrorResponse(
+            id=1, error={"code": RpcErrorCode.ParseError, "message": "parse error", "data": "x"}
+        )
+        assert response.error == ErrorParams(
+            code=RpcErrorCode.ParseError, message="parse error", data="x"
+        )
+
+    @pytest.mark.parametrize("error, cause", [
+        ({"code": 1234, "message": "parse error"}, ValidationError),
+        ({"code": RpcErrorCode.ParseError, "message": "parse error", "extra": 1}, TypeError),
+    ])
+    def test_error_response_bad_error_dict(self, error, cause):
+        """Test that an invalid error dictionary is rejected, keeping the original error."""
+        with pytest.raises(ValidationError, match="must be an instance of ErrorParams") as info:
+            _ = RpcErrorResponse(id=1, error=error)
+        assert isinstance(info.value.__cause__, cause)
+
 
 class TestRpcResponseAdapter:
     """Test cases for the RpcResponseAdapter."""

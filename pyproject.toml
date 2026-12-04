@@ -46,12 +46,14 @@ dev = [
 process_queue = [
     "celery",
 ]
+# The RPC server and client require Python 3.10 or later
 rpc = [
-    "pyzmq"
+    "pyzmq; python_version >= '3.10'"
 ]
+# The MCP server is an RPC client of the sequencer, so the [rpc] extra is included
 mcp = [
+    "odin-sequencer[rpc]",
     "mcp>=2.3; python_version >= '3.10'",
-    "pyzmq",
 ]
 test = [
     "h5py",
@@ -76,8 +78,10 @@ src = ["src"] #, "tests"]
 line-length = 100
 
 [tool.ruff.per-file-target-version]
-# The mcp and agent extras require Python 3.10 or later, so their code may use e.g. match statements
+# The rpc, mcp and agent extras require Python 3.10 or later, so their code may use e.g. match
+# statements
 "src/odin_sequencer/mcp/**/*.py" = "py310"
+"src/odin_sequencer/rpc/**/*.py" = "py310"
 
 [tool.ruff.lint]
 select = [
