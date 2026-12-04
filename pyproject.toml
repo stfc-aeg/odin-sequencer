@@ -65,6 +65,8 @@ agent = [
     "fastmcp>=4.2; python_version >= '3.11'",
     "prompt_toolkit>=3.0; python_version >= '3.11'",
     "rich>=13.9; python_version >= '3.11'",
+    # WebSocket support in uvicorn, for the agent's web interface
+    "websockets>=13.0; python_version >= '3.11'",
 ]
 # Claude and Gemini models on Vertex AI. The [anthropic] extra is needed for Claude models only
 agent-vertex = [
@@ -96,6 +98,13 @@ name = "Tim Nicholls"
 
 [tool.setuptools_scm]
 version_file = "src/odin_sequencer/_version.py"
+
+[tool.mypy]
+# Type checking covers the MCP server and agent: run mypy from the repository root
+files = ["src/odin_sequencer/mcp"]
+mypy_path = "src"
+warn_unused_ignores = true
+warn_redundant_casts = true
 
 [tool.ruff]
 src = ["src"] #, "tests"]

@@ -16,7 +16,7 @@ import anyio
 from fastmcp.client import Client
 from langchain_core.tools import BaseTool
 
-from .frontend import AgentUI, TurnInterrupted
+from .frontend import AgentUI, SessionStatus, TurnInterrupted
 
 THREAD_ID = "odin-chat"
 
@@ -81,9 +81,15 @@ class ChatSession:
         self.conversations += 1
         self.thread_id = f"{THREAD_ID}-{self.conversations}"
 
+    def status(self) -> SessionStatus:
+        """Return the current status of the session."""
+        return SessionStatus(
+            self.model, self.connection, self.usage.input, self.usage.output, str(self.usage)
+        )
+
     def toolbar(self) -> str:
-        """Return the text of the toolbar shown below the prompt."""
-        return f" {self.model} │ {self.connection} │ tokens: {self.usage} "
+        """Return the text of the toolbar shown below the prompt in the terminal."""
+        return f" {self.status()} "
 
 
 async def call_tool_data(client: Client, name: str, args: dict | None = None) -> dict:

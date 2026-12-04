@@ -28,6 +28,24 @@ class Review:
     reason: str = ""
 
 
+@dataclass(frozen=True)
+class SessionStatus:
+    """Summary of a chat session: the model, the connection to the server and token usage."""
+
+    #: the chat model, as provider:model
+    model: str
+    #: short description of the connection to the MCP server, e.g. "stdio" or a host and port
+    connection: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    #: the token usage formatted compactly, e.g. "1.5k in, 20 out"
+    tokens: str = ""
+
+    def __str__(self) -> str:
+        """Return the status on one line, e.g. for a toolbar."""
+        return f"{self.model} │ {self.connection} │ tokens: {self.tokens}"
+
+
 @runtime_checkable
 class AgentUI(Protocol):
     """User interface used by the agent engine and slash commands."""
@@ -49,8 +67,8 @@ class AgentUI(Protocol):
     def set_commands(self, commands: Mapping[str, tuple[str, Sequence[str]]]) -> None:
         """Set the slash commands, with their help text and argument completions."""
 
-    def set_status(self, status: Callable[[], str] | None) -> None:
-        """Set the function giving a short session status, e.g. model and token usage."""
+    def set_status(self, status: Callable[[], SessionStatus] | None) -> None:
+        """Set the function giving the current session status, e.g. model and token usage."""
 
     # Input
 

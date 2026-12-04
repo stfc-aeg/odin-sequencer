@@ -9,6 +9,7 @@ may change the system:
 - ``engine``: the LangChain agent and chat session, independent of the user interface
 - ``frontend``: the interface between the engine and a user interface (``AgentUI``)
 - ``terminal``: the terminal user interface (``TerminalUI``)
+- ``web``: the web interface, shared by browsers over a WebSocket (``WebUI``)
 - ``session``, ``commands``, ``approvals``: session state, slash commands and tool call approvals
 - ``config``: the agent's configuration options
 

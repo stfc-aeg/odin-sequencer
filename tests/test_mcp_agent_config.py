@@ -229,3 +229,57 @@ def test_history_file(write_config):
     path = write_config("[agent]\nhistory_file =\n")
     assert parse_config(MINIMAL + ["--config", path]).history_file == ""
     assert parse_config(MINIMAL + ["--history-file", ""]).history_file == ""
+
+
+def test_web_defaults():
+    """Test the defaults of the interface and web options."""
+    config = parse_config(MINIMAL)
+    assert config.interface == "cli"
+    assert (config.web_host, config.web_port, config.static_path) == ("127.0.0.1", 8090, None)
+    assert config.allowed_origins == [] and config.example_prompts == []
+
+
+def test_web_options_from_file(write_config, tmp_path):
+    """Test the web options in the file, with example prompts one per line, keeping commas."""
+    path = write_config(f"""\
+        [agent]
+        interface = web
+
+        [web]
+        host = 0.0.0.0
+        port = 9000
+        static_path = {tmp_path}
+        allowed_origins = http://a.example:8888, https://b.example/
+        example_prompts =
+            List the sequences
+            Run add with a=1, b=2
+        """)
+    config = parse_config(MINIMAL + ["--config", path])
+    assert config.interface == "web"
+    assert (config.web_host, config.web_port, config.static_path) == ("0.0.0.0", 9000,
+                                                                      str(tmp_path))
+    assert config.allowed_origins == ["http://a.example:8888", "https://b.example"]
+    assert config.example_prompts == ["List the sequences", "Run add with a=1, b=2"]
+
+
+def test_web_options_from_command_line(tmp_path):
+    """Test the web options on the command line, where each prompt and origin is one item."""
+    config = parse_config(MINIMAL + [
+        "--interface", "web", "--web-port", "9001", "--static-path", str(tmp_path),
+        "--allowed-origin", "http://a.example:8888", "--example-prompt", "Run add, slowly",
+    ])
+    assert config.interface == "web" and config.web_port == 9001
+    assert config.allowed_origins == ["http://a.example:8888"]
+    assert config.example_prompts == ["Run add, slowly"]
+
+
+@pytest.mark.parametrize("args, message", [
+    (["--interface", "browser"], "invalid choice: 'browser'"),
+    (["--static-path", "/no/such/dir"], "Web app directory /no/such/dir not found"),
+    (["--allowed-origin", "a.example:8888"], "Invalid origin 'a.example:8888'"),
+    (["--allowed-origin", "http://a.example/app"], "Invalid origin 'http://a.example/app'"),
+    (["--web-port", "0"], "invalid positive integer value: '0'"),
+])
+def test_invalid_web_options(capsys, args, message):
+    """Test that invalid interface and web options are reported."""
+    assert message in parse_error(capsys, MINIMAL + args)

@@ -38,6 +38,9 @@ class Option:
     option_type: Callable[[str], Any] = str
     choices: Optional[Tuple[str, ...]] = None
     multiple: bool = False
+    #: whether file values of an option with multiple values may also be separated by commas,
+    #: rather than only by newlines, e.g. False for values that may themselves contain commas
+    split_commas: bool = True
     metavar: Optional[str] = None
 
 
@@ -118,14 +121,16 @@ def build_arg_parser(
     return parser
 
 
-def split_items(value: str) -> List[str]:
-    """Split a multi-valued option on newlines and commas, dropping empty items.
+def split_items(value: str, commas: bool = True) -> List[str]:
+    """Split a multi-valued option on newlines, and commas if allowed, dropping empty items.
 
     :param value: raw option value
+    :param commas: whether commas also separate items
     :return: list of items
     """
-    return [item.strip() for line in value.splitlines() for item in line.split(",")
-            if item.strip()]
+    lines = value.splitlines()
+    items = [item for line in lines for item in line.split(",")] if commas else lines
+    return [item.strip() for item in items if item.strip()]
 
 
 # Passthrough values, keyed by section prefix, then the name after the prefix, then key
@@ -219,7 +224,7 @@ def _convert(option: Option, raw: str, path: str) -> Any:
     """
     where = f"{option.section}.{option.key} in configuration file {path}"
     if option.multiple:
-        return split_items(raw)
+        return split_items(raw, commas=option.split_commas)
     try:
         value = option.option_type(raw.strip())
     except ValueError:

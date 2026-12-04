@@ -34,13 +34,10 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from .approvals import ToolCallDescription, parse_approval
-from .frontend import Review, TurnInterrupted
+from .approvals import ToolCallDescription, format_call, parse_approval
+from .frontend import Review, SessionStatus, TurnInterrupted
 
 PROMPT = "> "
-
-# Maximum length of the arguments shown for a tool call
-MAX_ARGS_LENGTH = 200
 
 THINKING = "Thinking…"
 
@@ -68,20 +65,6 @@ def split_complete_blocks(text: str) -> tuple[str, str]:
         elif not stripped and not in_fence:
             split = position
     return text[:split], text[split:]
-
-
-def format_call(name: str, args: dict[str, Any], max_length: int = MAX_ARGS_LENGTH) -> str:
-    """Format a tool call compactly, e.g. "execute_sequence(name='add', params={'a': 1})".
-
-    :param name: name of the tool
-    :param args: arguments of the call
-    :param max_length: maximum length of the arguments, beyond which they are truncated
-    :return: the formatted call
-    """
-    formatted = ", ".join(f"{key}={value!r}" for key, value in args.items())
-    if len(formatted) > max_length:
-        formatted = formatted[: max_length - 1] + "…"
-    return f"{name}({formatted})"
 
 
 def make_history(history_file: str) -> History:
@@ -205,12 +188,12 @@ class TerminalUI:
         """
         self._completer.commands = commands
 
-    def set_status(self, status: Callable[[], str] | None) -> None:
+    def set_status(self, status: Callable[[], SessionStatus] | None) -> None:
         """Set the function giving the session status, shown in a toolbar below the prompt.
 
-        :param status: function returning the status text, or None for no toolbar
+        :param status: function returning the session status, or None for no toolbar
         """
-        self._toolbar = status
+        self._toolbar = (lambda: f" {status()} ") if status is not None else None
 
     # Input
 

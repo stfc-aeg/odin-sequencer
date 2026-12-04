@@ -19,6 +19,9 @@ from langchain_core.tools import BaseTool
 
 Approval = Literal["approve", "reject", "always"]
 
+# Maximum length of the arguments shown by format_call
+MAX_ARGS_LENGTH = 200
+
 
 @dataclass(frozen=True)
 class ToolCallDescription:
@@ -47,6 +50,20 @@ def format_value(value: Any) -> str:
     :return: the formatted value
     """
     return value if isinstance(value, str) else repr(value)
+
+
+def format_call(name: str, args: dict[str, Any], max_length: int = MAX_ARGS_LENGTH) -> str:
+    """Format a tool call compactly, e.g. "execute_sequence(name='add', params={'a': 1})".
+
+    :param name: name of the tool
+    :param args: arguments of the call
+    :param max_length: maximum length of the arguments, beyond which they are truncated
+    :return: the formatted call
+    """
+    formatted = ", ".join(f"{key}={value!r}" for key, value in args.items())
+    if len(formatted) > max_length:
+        formatted = formatted[: max_length - 1] + "…"
+    return f"{name}({formatted})"
 
 
 def describe_tool_call(name: str, args: dict[str, Any]) -> ToolCallDescription:

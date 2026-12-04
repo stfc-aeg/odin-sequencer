@@ -4,6 +4,7 @@ import textwrap
 
 import pytest
 
+from odin_sequencer.mcp.config import split_items
 from odin_sequencer.mcp.server.config import McpServerConfig, parse_config
 
 FULL_CONFIG = """\
@@ -209,3 +210,12 @@ def test_invalid_log_limit_on_command_line(capsys):
     """Test that a log limit on the command line must be a positive integer."""
     err = parse_error(capsys, ["--log-buffer-size", "0"])
     assert "invalid positive integer value: '0'" in err
+
+
+@pytest.mark.parametrize("commas, expected", [
+    (True, ["a", "b", "c", "d", "e"]),
+    (False, ["a, b", "c, d", "e"]),
+])
+def test_split_items(commas, expected):
+    """Test splitting multi-valued options on newlines, and on commas unless disabled."""
+    assert split_items("a, b\n  c, d\n\n e ", commas=commas) == expected

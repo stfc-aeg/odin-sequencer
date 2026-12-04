@@ -21,6 +21,7 @@ import warnings
 from typing import Any
 from urllib.parse import urlparse
 
+import anyio.to_thread
 from fastmcp.client import Client
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
@@ -349,33 +350,48 @@ async def run_session(config: McpAgentConfig, ui: AgentUI) -> None:
     :param config: agent configuration
     :param ui: user interface
     """
-    llm = make_llm(config)
+    # Creating the model may import its provider's package and load credentials, which takes a
+    # few seconds, so it runs in a worker thread rather than blocking a web interface
+    llm = await anyio.to_thread.run_sync(make_llm, config)
     ui.info(f"Using model {config.model}.")
     ui.info(f"Connecting to {describe_connection(config)}.")
 
     async with MCPAdapter(make_client(config, ui)) as adapter:
         agent, tools = await build_agent(adapter, llm)
+        # The adapter was given a single client, so it doesn't make a group of them
+        client = adapter.client
+        if not isinstance(client, Client):
+            raise TypeError(f"Expected an MCP client, not {type(client).__name__}")
         session = ChatSession(
-            agent, adapter.client, ui, tools=tools, model=config.model,
+            agent, client, ui, tools=tools, model=config.model,
             connection=short_connection(config),
         )
-        ui.set_commands({name: (c.help, c.arguments) for name, c in COMMANDS.items()})
-        ui.set_status(session.toolbar)
-        ui.info(ui.welcome_text)
+        await prompt_loop(session)
 
-        while (prompt := await ui.read_prompt()) is not None:
-            prompt = prompt.strip()
-            if not prompt:
-                continue
-            if prompt.lower() in EXIT_COMMANDS:
-                break
-            try:
-                if prompt.startswith("/"):
-                    if await run_command(session, prompt):
-                        break
-                else:
-                    await chat_turn(session, prompt)
-            except Exception as e:
-                # Report the error and carry on, rather than ending the session
-                logger.debug("Turn failed", exc_info=True)
-                ui.error(f"{type(e).__name__}: {e}")
+
+async def prompt_loop(session: ChatSession) -> None:
+    """Read and answer the user's prompts and slash commands until the user exits.
+
+    :param session: the chat session, with its agent, MCP client and user interface
+    """
+    ui = session.ui
+    ui.set_commands({name: (c.help, c.arguments) for name, c in COMMANDS.items()})
+    ui.set_status(session.status)
+    ui.info(ui.welcome_text)
+
+    while (prompt := await ui.read_prompt()) is not None:
+        prompt = prompt.strip()
+        if not prompt:
+            continue
+        if prompt.lower() in EXIT_COMMANDS:
+            break
+        try:
+            if prompt.startswith("/"):
+                if await run_command(session, prompt):
+                    break
+            else:
+                await chat_turn(session, prompt)
+        except Exception as e:
+            # Report the error and carry on, rather than ending the session
+            logger.debug("Turn failed", exc_info=True)
+            ui.error(f"{type(e).__name__}: {e}")
