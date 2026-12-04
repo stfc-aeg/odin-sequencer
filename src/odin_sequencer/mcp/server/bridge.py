@@ -18,7 +18,7 @@ import fnmatch
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
 from ...rpc.client import (
     OdinSequencerClient,
@@ -30,7 +30,7 @@ from ...rpc.protocol import ExecuteParams, ExecuteScope
 try:
     import numpy as np
 except ImportError:  # pragma: no cover
-    np = None
+    np = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:  # pragma: no cover
     import numpy
@@ -309,7 +309,7 @@ class SequencerBridge:
         )
 
         self._log_lock = threading.Lock()
-        self._log_lines = collections.deque(maxlen=log_buffer_size)
+        self._log_lines: Deque[Tuple[int, str]] = collections.deque(maxlen=log_buffer_size)
         self._log_count = 0
         self._log_cursor = 0
 
@@ -956,13 +956,13 @@ class SequencerBridge:
                 "state": "idle", "message": "No sequence has been executed by this server"
             }
             try:
-                status = self.get_status()
-                if status.get("is_executing"):
+                server_status = self.get_status()
+                if server_status.get("is_executing"):
                     snapshot["message"] = (
-                        f"Sequence '{status.get('sequence')}' is executing on the sequencer "
+                        f"Sequence '{server_status.get('sequence')}' is executing on the sequencer "
                         "(started by another client)"
                     )
-                    snapshot["progress"] = self._progress_from_status(status)
+                    snapshot["progress"] = self._progress_from_status(server_status)
             except BridgeError:
                 pass
             return snapshot
@@ -1122,7 +1122,9 @@ class SequencerBridge:
                  arrays larger than max_array_elements, a summary with "truncated", "message",
                  "head" and, for numeric arrays, "min", "max" and "mean"
         """
-        info = {"type": "ndarray", "dtype": str(array.dtype), "shape": list(array.shape)}
+        info: Dict[str, Any] = {
+            "type": "ndarray", "dtype": str(array.dtype), "shape": list(array.shape)
+        }
         if array.size <= self.max_array_elements:
             info["data"] = array.tolist()
             return info

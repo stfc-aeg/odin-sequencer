@@ -73,12 +73,19 @@ name = "Tim Nicholls"
 [tool.setuptools_scm]
 version_file = "src/odin_sequencer/_version.py"
 
+[tool.mypy]
+# Type checking covers the MCP server: run mypy from the repository root
+files = ["src/odin_sequencer/mcp"]
+mypy_path = "src"
+warn_unused_ignores = true
+warn_redundant_casts = true
+
 [tool.ruff]
 src = ["src"] #, "tests"]
 line-length = 100
 
 [tool.ruff.per-file-target-version]
-# The rpc, mcp and agent extras require Python 3.10 or later, so their code may use e.g. match
+# The rpc and mcp extras require Python 3.10 or later, so their code may use e.g. match
 # statements
 "src/odin_sequencer/mcp/**/*.py" = "py310"
 "src/odin_sequencer/rpc/**/*.py" = "py310"
