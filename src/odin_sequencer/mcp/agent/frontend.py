@@ -32,10 +32,17 @@ class Review:
 class AgentUI(Protocol):
     """User interface used by the agent engine and slash commands."""
 
-    #: brief help shown when the session starts, e.g. how to quit and cancel
-    welcome_text: str
-    #: description of the input controls, shown by /help
-    controls_text: str
+    # Help text, read-only, so that implementations may provide it as properties
+
+    @property
+    def welcome_text(self) -> str:
+        """Return brief help shown when the session starts, e.g. how to quit and cancel."""
+        ...
+
+    @property
+    def controls_text(self) -> str:
+        """Return a description of the input controls, shown by /help."""
+        ...
 
     # Configuration
 
