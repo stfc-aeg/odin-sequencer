@@ -68,7 +68,9 @@ OPTIONS = (
     Option("log_port", "sequencer", "log_port", "--log-port", "sequencer RPC log port", int),
     Option("transport", "server", "transport", "--transport", "MCP transport",
            choices=TRANSPORTS),
-    Option("host", "server", "host", "--host", "host for streamable-http transport"),
+    Option("host", "server", "host", "--host",
+           "host for streamable-http transport, which is unauthenticated: bind to a host other "
+           "than 127.0.0.1 only on a trusted network"),
     Option("port", "server", "port", "--port", "port for streamable-http transport", int),
     Option("log_level", "server", "log_level", "--log-level",
            "logging level for server diagnostics, written to stderr", choices=LOG_LEVELS),
