@@ -8,6 +8,10 @@ Each application defines its options as a sequence of Option instances, from whi
 command-line parser and the config file parser are built. Unknown sections and keys in the file
 are rejected, so that typos are not silently ignored.
 
+The agent is a separate project, odin-sequencer-agent, which imports this module, so its public
+names (Option, parse_options, build_arg_parser, positive_int, passthrough_value, LOG_LEVELS)
+should be kept stable.
+
 An application may also accept free-form "passthrough" sections named <prefix>.<name>, e.g.
 [provider.openai], whose keys are not checked. Their values are converted to Python literals
 where possible (e.g. 16000 to an integer, true to True), and are otherwise kept as strings.

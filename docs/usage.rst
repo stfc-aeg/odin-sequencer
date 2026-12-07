@@ -188,3 +188,14 @@ So keep the allowlist minimal, and make sure sequences refuse dangerous operatio
 
 The stdio transport is not exposed to the network. The server is a child process of the client
 that launched it.
+
+
+MCP agent
+=========
+
+odin-sequencer-agent is an interactive chat agent that operates an odin-sequencer instance
+through the MCP server. It can use a chat model from any provider LangChain supports, asks the
+user to approve any tool call that may change the system, and can be used in a terminal or served
+to web browsers. It is a separate project: see
+`odin-sequencer-agent <https://github.com/stfc-aeg/odin-sequencer-agent>`_ for its installation and
+use. Any other MCP client, such as Claude Code, can use the server in the same way.
