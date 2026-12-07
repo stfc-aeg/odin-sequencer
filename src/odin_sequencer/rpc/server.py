@@ -161,7 +161,7 @@ class RpcServer:
                 )
             except Exception as e:
                 # Report any other error to the client, rather than letting it stop the server
-                logging.debug("Error dispatching %s request", request.method, exc_info=True)
+                logging.debug("Error dispatching %s request:", request.method, exc_info=True)
                 response = RpcErrorResponse(
                     id=request.id,
                     error=ErrorParams(

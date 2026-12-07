@@ -58,7 +58,7 @@ def dispatched_method(in_thread=False):
                     )
                 except Exception as e:
                     # Any error, e.g. raised by a sequence, is returned to the client
-                    logging.debug("Error calling method %s", method.__name__, exc_info=True)
+                    logging.debug("Error calling method %s:", method.__name__, exc_info=True)
                     return RpcErrorResponse(
                         id=request_id,
                         error=ErrorParams(
