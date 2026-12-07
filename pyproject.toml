@@ -55,31 +55,6 @@ mcp = [
     "odin-sequencer[rpc]",
     "mcp>=2.3; python_version >= '3.10'",
 ]
-# The agent requires Python 3.11 or later (as LangChain does). The [mcp] extra is included so the
-# agent can launch the MCP server itself over stdio. Install with a provider extra, e.g.
-# odin-sequencer[agent,agent-vertex]
-agent = [
-    "odin-sequencer[mcp]",
-    "langchain[mcp]>=1.5.2; python_version >= '3.11'",
-    "langgraph>=1.2.20; python_version >= '3.11'",
-    "fastmcp>=4.2; python_version >= '3.11'",
-    "prompt_toolkit>=3.0; python_version >= '3.11'",
-    "rich>=13.9; python_version >= '3.11'",
-    # WebSocket support in uvicorn, for the agent's web interface
-    "websockets>=13.0; python_version >= '3.11'",
-]
-# Claude and Gemini models on Vertex AI. The [anthropic] extra is needed for Claude models only
-agent-vertex = [
-    "langchain-google-vertexai[anthropic]>=3.2.5; python_version >= '3.11'",
-]
-# OpenAI and OpenAI-compatible model servers
-agent-openai = [
-    "langchain-openai>=1.8.5; python_version >= '3.11'",
-]
-# Models served by Ollama
-agent-ollama = [
-    "langchain-ollama>=1.2.0; python_version >= '3.11'",
-]
 test = [
     "h5py",
     "numpy",
@@ -87,7 +62,6 @@ test = [
 
 [project.scripts]
 odin-sequencer-mcp = "odin_sequencer.mcp.server.app:main"
-odin-sequencer-agent = "odin_sequencer.mcp.agent.app:main"
 
 [project.urls]
 GitHub = "https://github.com/stfc-aeg/odin-sequencer.git"
@@ -100,7 +74,7 @@ name = "Tim Nicholls"
 version_file = "src/odin_sequencer/_version.py"
 
 [tool.mypy]
-# Type checking covers the MCP server and agent: run mypy from the repository root
+# Type checking covers the MCP server: run mypy from the repository root
 files = ["src/odin_sequencer/mcp"]
 mypy_path = "src"
 warn_unused_ignores = true
@@ -111,7 +85,7 @@ src = ["src"] #, "tests"]
 line-length = 100
 
 [tool.ruff.per-file-target-version]
-# The rpc, mcp and agent extras require Python 3.10 or later, so their code may use e.g. match
+# The rpc and mcp extras require Python 3.10 or later, so their code may use e.g. match
 # statements
 "src/odin_sequencer/mcp/**/*.py" = "py310"
 "src/odin_sequencer/rpc/**/*.py" = "py310"

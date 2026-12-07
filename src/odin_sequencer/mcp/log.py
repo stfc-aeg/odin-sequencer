@@ -10,6 +10,9 @@ number. When stderr is a terminal that supports colour, the prefix is coloured b
 odin-control. Continuation lines of a message, and exception tracebacks, are indented by four
 spaces.
 
+The agent is a separate project, odin-sequencer-agent, which also uses setup_logging, so its
+signature should be kept stable.
+
 Tim Nicholls, STFC Detector Systems Software Group.
 """
 
